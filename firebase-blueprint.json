@@ -1,0 +1,116 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Learner profile storing Finnish CEFR level (A1-B2) and display preferences.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the learner."
+        },
+        "cefrLevel": {
+          "type": "string",
+          "enum": ["A1", "A2", "B1", "B2"],
+          "description": "Finnish proficiency level chosen by the learner."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Optional learner display name (0-80 chars)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["userId", "cefrLevel", "createdAt", "updatedAt"]
+    },
+    "SavedWord": {
+      "title": "SavedWord",
+      "description": "A Finnish vocabulary entry saved by the learner for flashcard review.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the owner."
+        },
+        "finnish": {
+          "type": "string",
+          "description": "Finnish base form (perusmuoto) or expression (1-120 chars)."
+        },
+        "vietnamese": {
+          "type": "string",
+          "description": "Vietnamese meaning (1-300 chars)."
+        },
+        "wordType": {
+          "type": "string",
+          "description": "Word type in Vietnamese/Finnish (0-60 chars)."
+        },
+        "keyForms": {
+          "type": "string",
+          "description": "Key noun cases or verb conjugations (0-600 chars)."
+        },
+        "spokenForm": {
+          "type": "string",
+          "description": "Spoken Finnish (puhekieli) form if applicable (0-200 chars)."
+        },
+        "exampleSentence": {
+          "type": "string",
+          "description": "Finnish example sentence with Vietnamese translation (0-400 chars)."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Grammar notes, consonant gradation, or learner memo (0-600 chars)."
+        },
+        "masteryLevel": {
+          "type": "integer",
+          "description": "Flashcard mastery level from 0 (New) to 3 (Mastered)."
+        },
+        "reviewCount": {
+          "type": "integer",
+          "description": "Total number of times reviewed in flashcards."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when word was saved (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when word was last updated (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "finnish",
+        "vietnamese",
+        "wordType",
+        "keyForms",
+        "spokenForm",
+        "exampleSentence",
+        "notes",
+        "masteryLevel",
+        "reviewCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user learner profile storing CEFR proficiency level."
+    },
+    "/users/{userId}/words/{wordId}": {
+      "schema": { "$ref": "#/entities/SavedWord" },
+      "description": "User-scoped vocabulary deck for flashcard review."
+    }
+  }
+}

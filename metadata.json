@@ -1,0 +1,6 @@
+{
+  "name": "SUOMI PRO",
+  "description": "Ứng dụng học tiếng Phần Lan B1 chuyên biệt YKI & Hoiva-avustaja: mổ xẻ bài báo 2 lớp AI, liên kết từ, ngữ pháp và ôn tập Anki.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
