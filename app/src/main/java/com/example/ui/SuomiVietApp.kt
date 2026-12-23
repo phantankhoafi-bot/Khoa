@@ -26,8 +26,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Article
 import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.LocalFireDepartment
@@ -89,12 +93,14 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.DeepArticleAnalyzerService
 import com.example.data.FirestoreRepository
 import com.example.data.GeminiTutorService
 import com.example.data.GrammarFormula
 import com.example.firebase.authStateFlow
+import com.example.firebase.getLocalAppCheckDebugToken
 import com.example.firebase.signOutUser
 import com.example.model.CefrLevel
 import com.example.model.DataUiState
@@ -750,6 +756,9 @@ private fun AuthenticatedSuomiProShell(
 
     // --- Settings Sheet ---
     if (showSettingsSheet) {
+        val localDebugToken = remember(showSettingsSheet) {
+            if (BuildConfig.DEBUG) getLocalAppCheckDebugToken(context) else null
+        }
         ModalBottomSheet(
             onDismissRequest = { showSettingsSheet = false },
             containerColor = SuomiSurfaceCard
@@ -757,6 +766,7 @@ private fun AuthenticatedSuomiProShell(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 18.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -786,6 +796,54 @@ private fun AuthenticatedSuomiProShell(
                 ) {
                     Text("Đổi trình độ (Hiện tại: ${activeLevel.code})", color = Color.White)
                 }
+
+                if (BuildConfig.DEBUG && !localDebugToken.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = SuomiBgDeep,
+                        border = BorderStroke(1.dp, SuomiVioletAi.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "🔑 Mã App Check của máy này (kích hoạt AI)",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = SuomiTealBright
+                            )
+                            Text(
+                                text = localDebugToken,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White
+                            )
+                            Button(
+                                onClick = {
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("App Check Debug Token", localDebugToken))
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Đã chép mã App Check! Dán vào Firebase App Check → Manage debug tokens.")
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = SuomiVioletAi),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("copy_app_check_token_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.ContentCopy,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Chép mã App Check Token", color = Color.White)
+                            }
+                        }
+                    }
+                }
+
                 Button(
                     onClick = {
                         showSettingsSheet = false
