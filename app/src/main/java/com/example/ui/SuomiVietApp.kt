@@ -95,6 +95,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.BuildConfig
 import com.example.R
+import com.example.data.ComicStoryService
 import com.example.data.DeepArticleAnalyzerService
 import com.example.data.FirestoreRepository
 import com.example.data.GeminiTutorService
@@ -185,6 +186,7 @@ private fun AuthenticatedSuomiProShell(
                     firestoreRepository = FirestoreRepository(db),
                     geminiService = GeminiTutorService(),
                     deepArticleAnalyzer = DeepArticleAnalyzerService(),
+                    comicStoryService = ComicStoryService(),
                     currentUserId = currentUserId,
                     userDisplayName = userDisplayName
                 )
@@ -205,6 +207,14 @@ private fun AuthenticatedSuomiProShell(
     val articleText by viewModel.articleText.collectAsStateWithLifecycle()
     val sentenceSlots by viewModel.sentenceSlots.collectAsStateWithLifecycle()
     val analysisProgress by viewModel.analysisProgress.collectAsStateWithLifecycle()
+    val sessionXp by viewModel.sessionXp.collectAsStateWithLifecycle()
+
+    val smartDailyPlan by viewModel.smartDailyPlan.collectAsStateWithLifecycle()
+    val isBuildingSmartPlan by viewModel.isBuildingSmartPlan.collectAsStateWithLifecycle()
+    val selectedComicStyle by viewModel.selectedComicStyle.collectAsStateWithLifecycle()
+    val comicChapters by viewModel.comicChapters.collectAsStateWithLifecycle()
+    val isGeneratingComicScript by viewModel.isGeneratingComicScript.collectAsStateWithLifecycle()
+    val comicError by viewModel.comicError.collectAsStateWithLifecycle()
 
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val chatSending by viewModel.chatSending.collectAsStateWithLifecycle()
@@ -285,7 +295,7 @@ private fun AuthenticatedSuomiProShell(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "Hoiva-avustaja · YKI ${activeLevel.code}",
+                                    text = "Tiếng Phần Lan · Voxel ${activeLevel.code}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -478,6 +488,9 @@ private fun AuthenticatedSuomiProShell(
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     when (currentTab) {
                         SuomiProTab.READ -> ArticleAnalysisScreen(
+                            levelCode = activeLevel.code,
+                            totalWordsCount = savedWordsList.size,
+                            sessionXp = sessionXp,
                             selectedModel = selectedModel,
                             articleUrl = articleUrl,
                             fetchingUrl = fetchingUrl,
@@ -506,6 +519,16 @@ private fun AuthenticatedSuomiProShell(
 
                         SuomiProTab.REVIEW_ANKI -> MyWordsScreen(
                             wordsState = wordsState,
+                            smartDailyPlan = smartDailyPlan,
+                            isBuildingSmartPlan = isBuildingSmartPlan,
+                            selectedComicStyle = selectedComicStyle,
+                            comicChapters = comicChapters,
+                            isGeneratingComicScript = isGeneratingComicScript,
+                            comicError = comicError,
+                            onRefreshSmartPlan = viewModel::refreshSmartDailyPlan,
+                            onSelectComicStyle = viewModel::setComicStyle,
+                            onGenerateNextComicChapter = viewModel::generateNextComicChapter,
+                            onRetryComicArtwork = viewModel::retryComicArtwork,
                             onAddWord = { fi, vi, type, forms, spoken, ex, notes ->
                                 viewModel.saveWord(fi, vi, type, forms, spoken, ex, notes)
                             },
@@ -517,30 +540,33 @@ private fun AuthenticatedSuomiProShell(
                             },
                             onDeleteWord = { word ->
                                 viewModel.deleteWord(word)
+                            },
+                            onShowMessage = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
                             }
                         )
 
                         SuomiProTab.TODAY -> StepPlaceholderScreen(
                             title = "🎯 Hôm nay & 128 Công thức",
-                            description = "Tab này sẽ hiển thị mục tiêu hằng ngày, AI Autopilot, tiến độ cấp B1, kho 128 công thức ngữ pháp tìm kiếm được, Suomify và Cẩm nang Hoiva-avustaja.",
+                            description = "Mục tiêu hằng ngày, bảng xếp hạng XP khối Voxel, tiến độ tiếng Phần Lan theo cấp độ và kho công thức ngữ pháp tìm kiếm nhanh.",
                             onGoToArticleAnalysis = { currentTab = SuomiProTab.READ }
                         )
 
                         SuomiProTab.LISTEN_SPEAK -> StepPlaceholderScreen(
                             title = "🎧 Nghe / Nói tiếng Phần Lan",
-                            description = "Tab luyện nghe âm thanh tiếng Phần Lan, nhận diện giọng nói và chấm phát âm + sửa câu cho YKI & công việc Hoiva.",
+                            description = "Luyện nghe tiếng Phần Lan đời sống, nhận diện giọng nói và chấm phát âm + sửa câu tự nhiên theo trình độ của bạn.",
                             onGoToArticleAnalysis = { currentTab = SuomiProTab.READ }
                         )
 
                         SuomiProTab.WRITE_TRANSLATE -> StepPlaceholderScreen(
-                            title = "✍️ Viết / Dịch V → F / Thi thử YKI",
-                            description = "Tab luyện viết email/tin nhắn công việc, dịch 5 câu Việt → Phần Lan (dễ → khó) và đề thi thử YKI có chấm chi tiết.",
+                            title = "✍️ Viết / Dịch Việt → Phần Lan",
+                            description = "Luyện viết tin nhắn/đoạn văn hằng ngày, dịch 5 câu Việt → Phần Lan (dễ → khó) và chấm lỗi biến cách chi tiết.",
                             onGoToArticleAnalysis = { currentTab = SuomiProTab.READ }
                         )
 
                         SuomiProTab.PRACTICE -> StepPlaceholderScreen(
-                            title = "⚡ Luyện tập theo điểm yếu & Tình huống Hoiva",
-                            description = "Tab bài tập trắc nghiệm/điền từ có đếm giờ theo điểm yếu (Rektio, K-P-T, Phân từ, Bị động) và tình huống chăm sóc người cao tuổi.",
+                            title = "⚡ Luyện tập theo điểm yếu",
+                            description = "Bài tập trắc nghiệm/điền từ có đếm giờ theo điểm yếu (Rektio, K-P-T, Phân từ, Bị động) và các tình huống giao tiếp đời sống.",
                             onGoToArticleAnalysis = { currentTab = SuomiProTab.READ }
                         )
                     }
@@ -568,7 +594,7 @@ private fun AuthenticatedSuomiProShell(
                     color = Color.White
                 )
                 Text(
-                    text = "Mỗi câu mổ xẻ đều chạy qua 2 lớp AI (phân tích sâu + kiểm duyệt chéo K-P-T/rektio).",
+                    text = "Các câu chạy đồng loạt siêu nhanh, giữ gọn Dịch tự nhiên + Cấu trúc câu (Mục 2) + Phân tích từng từ (Mục 4).",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

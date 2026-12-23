@@ -21,7 +21,7 @@ object GrammarFormulaBank {
             memoryTipVi = "Dùng khi hành động đã xảy ra trong quá khứ nhưng kết quả vẫn còn ảnh hưởng đến hiện tại (rất hay gặp trong tin tức Yle mở đầu bản tin!). Trợ động từ 'olla' chia theo chủ ngữ, còn động từ chính chia ở dạng NUT-partisiippi.",
             examples = listOf(
                 "Ilmavoimat on ampunut alas ilma-aluksen." to "Không quân đã bắn hạ một phương tiện bay.",
-                "Olen työskennellyt hoiva-avustajana kaksi vuotta." to "Tôi đã làm trợ lý chăm sóc được hai năm."
+                "Olen opiskellut suomea kaksi vuotta." to "Tôi đã học tiếng Phần Lan được hai năm."
             )
         ),
         GrammarFormula(
@@ -90,9 +90,9 @@ object GrammarFormulaBank {
             category = "Tân ngữ (Objekti)",
             titleVi = "Tân ngữ bộ phận (Partitiiviobjekti: -a/-ä, -ta/-tä)",
             rulePattern = "Dùng khi: (1) Câu phủ định, (2) Hành động đang diễn ra/chưa xong, (3) Chất liệu/số lượng không xác định, (4) Động từ cảm xúc (rakastaa, auttaa, odottaa...)",
-            memoryTipVi = "Gặp 'ei' là 99% tân ngữ phải chuyển sang Partitiivi! Ngoài ra các động từ Hoiva như auttaa (giúp đỡ), hoitaa (chăm sóc), pestä (rửa) rất hay đi với Partitiivi.",
+            memoryTipVi = "Gặp 'ei' là 99% tân ngữ phải chuyển sang Partitiivi! Ngoài ra các động từ thông dụng như auttaa (giúp đỡ), odottaa (chờ đợi), rakastaa (yêu thích) rất hay đi với Partitiivi.",
             examples = listOf(
-                "Autan asukasta pukeutumaan." to "Tôi giúp cư dân mặc quần áo.",
+                "Autan ystävää muutossa." to "Tôi giúp bạn chuyển nhà.",
                 "En ymmärrä tätä sanaa." to "Tôi không hiểu từ này."
             )
         ),
@@ -105,7 +105,7 @@ object GrammarFormulaBank {
             memoryTipVi = "Trả lời cho câu hỏi 'Mihin?' (vào đâu?). Đi kèm các động từ chuyển động như mennä, tulla, saapua (tiến vào / đến nơi).",
             examples = listOf(
                 "saapua Suomen ilmatilaan" to "đi vào không phận Phần Lan",
-                "Menen töihin palvelutaloon." to "Tôi đi làm ở nhà dưỡng lão."
+                "Menen illalla kirjastoon." to "Buổi tối tôi đi vào thư viện."
             )
         ),
         GrammarFormula(

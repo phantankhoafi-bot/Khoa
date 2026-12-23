@@ -1,13 +1,13 @@
 <resources>
     <string name="app_name">SUOMI PRO</string>
-    <string name="tagline_subtitle">Chuyên biệt Hoiva-avustaja · YKI B1</string>
+    <string name="tagline_subtitle">Học tiếng Phần Lan sinh động · Voxel AI &amp; Truyện tranh</string>
     <string name="sign_in_with_google">Đăng nhập bằng Google</string>
     <string name="tab_grammar">Ngữ pháp</string>
     <string name="tab_translate">Dịch</string>
     <string name="tab_words">Từ của tôi</string>
     <string name="tab_chat">Hội thoại</string>
     <string name="level_picker_title">Trình độ tiếng Phần Lan của bạn?</string>
-    <string name="level_picker_subtitle">SUOMI PRO sẽ điều chỉnh độ sâu giải thích, từ vựng Hoiva-avustaja và độ khó luyện thi YKI phù hợp với bạn.</string>
+    <string name="level_picker_subtitle">SUOMI PRO sẽ điều chỉnh độ sâu giải thích, tốc độ flashcard AI và độ khó truyện tranh tiếng Phần Lan phù hợp với bạn.</string>
     <string name="action_pick_photo">Chọn ảnh</string>
     <string name="action_take_photo">Chụp ảnh</string>
     <string name="action_save_word">Lưu từ</string>

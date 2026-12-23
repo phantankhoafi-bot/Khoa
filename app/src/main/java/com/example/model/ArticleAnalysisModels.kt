@@ -170,32 +170,32 @@ val DEFAULT_TEST_SENTENCE =
 val BUILT_IN_SAMPLE_ARTICLES = listOf(
     SampleArticle(
         id = "test_yle",
-        title = "Câu thử chuẩn Yle (Phân từ & Rektio)",
+        title = "Tin Yle: Câu phân từ & Rektio",
         levelTag = "B1–B2",
         text = DEFAULT_TEST_SENTENCE
     ),
     SampleArticle(
-        id = "hoiva_1",
-        title = "Mẫu 1: Hoiva-avustajan työpäivä",
+        id = "daily_life",
+        title = "Mẫu 1: Đời sống hàng ngày (Arki)",
         levelTag = "A2–B1",
-        text = "Hoiva-avustajan aamuvuoro alkaa kello seitsemän palvelutalossa. Ensin hän auttaa asukkaita pukeutumaan ja peseytymään rauhallisesti. Aamupalan jälkeen hoiva-avustaja juttelee ikäihmisten kanssa ja huolehtii siisteydestä."
+        text = "Aamulla herään kello seitsemän ja keitän vahvaa kahvia. Sitten kävelen bussipysäkille, vaikka ulkona sataa lunta. Illalla tapaan ystäviäni kirjastossa ja harjoittelemme suomea yhdessä."
     ),
     SampleArticle(
-        id = "hoiva_2",
-        title = "Mẫu 2: Hygienia ja ergonomia",
+        id = "yle_nature",
+        title = "Mẫu 2: Thiên nhiên & Mùa đông Phần Lan",
         levelTag = "B1",
-        text = "Hyvä käsihygienia ehkäisee infektioiden leviämistä tehokkaasti hoitotyössä. Työntekijän täytyy desinfioida kätensä aina ennen asukkaan kohtaamista ja sen jälkeen. Oikea työasento säästää selkää, kun asukasta autetaan nousemaan sängystä."
+        text = "Suomessa talvi on pitkä, mutta revontulet valaisevat pimeää taivasta pohjoisessa. Monet ihmiset käyvät avannossa uimassa ja lämmittelevät sen jälkeen saunassa. Luonnossa liikkuminen auttaa jaksamaan arjessa."
     ),
     SampleArticle(
-        id = "hoiva_3",
-        title = "Mẫu 3: Muistisairaan kohtaaminen",
+        id = "work_study",
+        title = "Mẫu 3: Đi làm & Học tiếng (Työelämä)",
+        levelTag = "B1",
+        text = "Uuden kielen oppiminen vaatii kärsivällisyyttä ja säännöllistä harjoittelua joka päivä. Työpaikalla puhun rohkeasti suomea työkavereiden kanssa, vaikka tekisin joskus pieniä virheitä. Jokainen keskustelu kasvattaa itseluottamusta."
+    ),
+    SampleArticle(
+        id = "travel_helsinki",
+        title = "Mẫu 4: Cuối tuần ở Helsinki",
         levelTag = "B1+",
-        text = "Muistisairaan ihmisen kohtaamisessa rauhallinen puhetapa ja katsekontakti ovat erittäin tärkeitä. Jos asukas on levoton tai hämmentynyt, häntä ei pidä kiirehtiä eikä väitellä hänen kanssaan. Tutut rutiinit luovat turvallisuuden tunnetta jokaiseen päivään."
-    ),
-    SampleArticle(
-        id = "hoiva_4",
-        title = "Mẫu 4: Työhaastattelu & Oppisopimus",
-        levelTag = "B1",
-        text = "Olen hakenut hoiva-avustajan oppisopimuspaikkaa, koska haluan oppia käytännön työtä suomalaisessa työyhteisössä. Minulla on kokemusta asiakaspalvelusta ja tulen hyvin toimeen erilaisten ihmisten kanssa."
+        text = "Viikonloppuna matkustimme junalla Helsinkiin tapaamaan sukulaisia. Kävimme kauppatorilla maistamassa tuoretta lohikeittoa ja ihailimme merinäköalaa. Kotimatkalla suunnittelimme jo seuraavaa retkeä."
     )
 )

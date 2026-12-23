@@ -61,6 +61,11 @@ import com.example.model.GeminiModelOption
 import com.example.model.SentenceAnalysisSlot
 import com.example.model.SentenceAnalysisStatus
 import com.example.ui.components.SentenceAnalysisCard
+import com.example.ui.components.VoxelBlockCard
+import com.example.ui.components.VoxelDiamond
+import com.example.ui.components.VoxelGrassGreen
+import com.example.ui.components.VoxelSegmentedXpBar
+import com.example.ui.components.VoxelWorldHeroBanner
 import com.example.ui.theme.SuomiBorder
 import com.example.ui.theme.SuomiCyanPrimary
 import com.example.ui.theme.SuomiSurfaceElevated
@@ -74,6 +79,9 @@ private enum class ReadingSubTab { ARTICLE_ANALYSIS, READING_TEST }
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ArticleAnalysisScreen(
+    levelCode: String,
+    totalWordsCount: Int,
+    sessionXp: Int,
     selectedModel: GeminiModelOption,
     articleUrl: String,
     fetchingUrl: Boolean,
@@ -117,7 +125,17 @@ fun ArticleAnalysisScreen(
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // --- Sub-tabs matching Screenshot 3: Đọc báo & Mổ xẻ | Kiểm tra Đọc hiểu ---
+            // --- Minecraft Voxel Nordic Hero World Banner ---
+            item {
+                VoxelWorldHeroBanner(
+                    levelCode = levelCode,
+                    totalWords = totalWordsCount,
+                    sessionXp = sessionXp,
+                    subtitle = "⛏️ Mổ xẻ báo Phần Lan · Nhận XP & Lưu Rương Từ"
+                )
+            }
+
+            // --- Sub-tabs ---
             item {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -177,15 +195,12 @@ fun ArticleAnalysisScreen(
                 return@LazyColumn
             }
 
-            // --- Paste & URL Fetch Card (matching Screenshot 3) ---
+            // --- Paste & URL Fetch Voxel Card ---
             item {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, SuomiBorder),
-                    modifier = Modifier.fillMaxWidth()
+                VoxelBlockCard(
+                    accentColor = VoxelDiamond
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
+                    Column {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -449,7 +464,7 @@ fun ArticleAnalysisScreen(
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = "Tách câu, Dịch & AI Mổ xẻ 2 lớp",
+                                            text = "⚡ Chạy đồng loạt · Dịch & Mổ xẻ (Mục 2 & 4)",
                                             style = MaterialTheme.typography.titleSmall,
                                             color = MaterialTheme.colorScheme.onPrimary,
                                             fontWeight = FontWeight.Bold
@@ -462,70 +477,61 @@ fun ArticleAnalysisScreen(
                 }
             }
 
-            // --- Batch Progress Bar & Retry Failed Banner ---
+            // --- Batch Progress Voxel Bar & Retry Failed Banner ---
             if (progress.totalSentences > 0) {
                 val failedCount = sentenceSlots.count { it.status == SentenceAnalysisStatus.ERROR }
                 item {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, SuomiBorder),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("article_progress_card")
+                    VoxelBlockCard(
+                        accentColor = if (failedCount > 0) MaterialTheme.colorScheme.error else VoxelGrassGreen,
+                        modifier = Modifier.testTag("article_progress_card")
                     ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Tiến độ: ${progress.completedSentences}/${progress.totalSentences} câu",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = SuomiTealBright
-                                )
-                                if (progress.isRunning) {
-                                    OutlinedButton(
-                                        onClick = onCancelAnalysis,
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                        modifier = Modifier.testTag("cancel_analysis_button")
-                                    ) {
-                                        Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Dừng")
-                                    }
-                                } else if (failedCount > 0) {
-                                    Button(
-                                        onClick = onRetryAllFailed,
-                                        colors = ButtonDefaults.buttonColors(containerColor = SuomiVioletAi),
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                        modifier = Modifier.testTag("retry_all_failed_button")
-                                    ) {
-                                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Thử lại $failedCount câu lỗi")
-                                    }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "⚡ Tiến độ: ${progress.completedSentences}/${progress.totalSentences} câu",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = VoxelGrassGreen,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (progress.isRunning) {
+                                OutlinedButton(
+                                    onClick = onCancelAnalysis,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.testTag("cancel_analysis_button")
+                                ) {
+                                    Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Dừng")
+                                }
+                            } else if (failedCount > 0) {
+                                Button(
+                                    onClick = onRetryAllFailed,
+                                    colors = ButtonDefaults.buttonColors(containerColor = SuomiVioletAi),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    modifier = Modifier.testTag("retry_all_failed_button")
+                                ) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Thử lại đồng loạt $failedCount câu lỗi")
                                 }
                             }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        VoxelSegmentedXpBar(
+                            progress = progress.fraction,
+                            segments = 14,
+                            activeColor = VoxelGrassGreen
+                        )
+                        if (progress.currentStageVi.isNotBlank()) {
                             Spacer(modifier = Modifier.height(6.dp))
-                            LinearProgressIndicator(
-                                progress = { progress.fraction },
-                                color = SuomiCyanPrimary,
-                                trackColor = SuomiSurfaceElevated,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(7.dp)
-                                    .clip(RoundedCornerShape(999.dp))
+                            Text(
+                                text = progress.currentStageVi,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFCBD5E1)
                             )
-                            if (progress.currentStageVi.isNotBlank()) {
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = progress.currentStageVi,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
                         }
                     }
                 }

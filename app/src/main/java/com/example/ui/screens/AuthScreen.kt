@@ -101,8 +101,8 @@ fun AuthScreen(
                         .clip(RoundedCornerShape(24.dp))
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.img_nordic_hero_1798058896105),
-                        contentDescription = "Cảnh hồ bạch dương Phần Lan dưới cực quang",
+                        painter = painterResource(id = R.drawable.img_voxel_nordic_world_1798066198308),
+                        contentDescription = "Thế giới khối Voxel Phần Lan dưới cực quang",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -128,7 +128,7 @@ fun AuthScreen(
                             shape = RoundedCornerShape(999.dp)
                         ) {
                             Text(
-                                text = "SUOMI PRO · YKI B1 & HOIVA-AVUSTAJA",
+                                text = "SUOMI PRO · TIẾNG PHẦN LAN VOXEL",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSecondary,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -156,23 +156,23 @@ fun AuthScreen(
                 ) {
                     FeatureHighlightRow(
                         icon = Icons.Filled.MenuBook,
-                        title = "Đọc báo & Mổ xẻ từng từ (AI 2 lớp)",
-                        subtitle = "Dán bài báo hoặc link Yle/Selkouutiset — tách thân từ, đuôi biến cách, K-P-T, rektio và mối liên kết màu."
-                    )
-                    FeatureHighlightRow(
-                        icon = Icons.Filled.Translate,
-                        title = "Chuyên biệt B1, YKI & Hoiva-avustaja",
-                        subtitle = "Giải thích 100% bằng tiếng Việt, gắn thẳng vào ngân hàng công thức và kiểm chéo tự động."
+                        title = "Đọc báo & Mổ xẻ đồng loạt siêu gọn",
+                        subtitle = "Dán văn bản hoặc link Yle — các câu chạy song song, giữ gọn Dịch tự nhiên, Cấu trúc câu và Phân tích từng từ."
                     )
                     FeatureHighlightRow(
                         icon = Icons.Filled.Style,
-                        title = "Chạm 1 nút lưu sang Ôn & Anki",
-                        subtitle = "Đồng bộ kho từ vựng, trình độ và tiến độ học tập an toàn trên đám mây."
+                        title = "Flashcard AI xếp lịch mỗi ngày + Xuất Anki",
+                        subtitle = "AI tự trộn từ cũ khó nhớ và từ mới theo độ khó mỗi ngày, hỗ trợ xuất file AnkiDroid nhanh."
                     )
                     FeatureHighlightRow(
                         icon = Icons.Filled.AutoAwesome,
-                        title = "AI Coach & chọn model Gemini mạnh",
-                        subtitle = "Linh hoạt chọn model AI cho phân tích chuyên sâu, nghe phát âm tiếng Phần Lan chuẩn/chậm."
+                        title = "Xưởng Truyện Tranh Liên Hoàn AI",
+                        subtitle = "Chọn 10 từ mới để AI sáng tác & vẽ liên tiếp từng trang truyện phong cách Doraemon, Songoku hay Minecraft."
+                    )
+                    FeatureHighlightRow(
+                        icon = Icons.Filled.Translate,
+                        title = "Thế giới học khối Voxel sinh động",
+                        subtitle = "Tích lũy XP, nghe giọng Phần Lan chuẩn/chậm và đồng bộ kho từ vựng an toàn trên đám mây."
                     )
                 }
 
