@@ -39,8 +39,10 @@ jobs:
             echo "$KEYSTORE_B64" | base64 --decode > debug.keystore
           elif [ -f debug.keystore.base64 ]; then
             base64 --decode debug.keystore.base64 > debug.keystore
+          elif [ -f .github/suomi-debug-cert.txt ]; then
+            tr -d '\r\n ' < .github/suomi-debug-cert.txt | base64 --decode > debug.keystore
           elif [ ! -f debug.keystore ]; then
-            echo "::error::Missing fixed debug.keystore.base64 (and secret DEBUG_KEYSTORE_BASE64). Refusing to generate a new keystore because that would break Google Sign-In & Play Integrity SHA-1/SHA-256."
+            echo "::error::Missing fixed keystore (.github/suomi-debug-cert.txt, debug.keystore.base64, or secret DEBUG_KEYSTORE_BASE64). Refusing to generate a new keystore."
             exit 1
           fi
 
