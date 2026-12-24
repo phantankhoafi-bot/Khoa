@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,6 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -55,6 +57,7 @@ import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.firebase.attemptAutoSignIn
 import com.example.firebase.onGoogleSignInClicked
+import com.example.ui.components.PrivacyPolicyModalSheet
 
 @Composable
 fun AuthScreen(
@@ -66,6 +69,7 @@ fun AuthScreen(
 
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var showPrivacySheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         attemptAutoSignIn(
@@ -97,38 +101,39 @@ fun AuthScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(220.dp)
+                        .heightIn(min = 210.dp)
                         .clip(RoundedCornerShape(24.dp))
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.img_voxel_nordic_world_1798066198308),
-                        contentDescription = "Thế giới khối Voxel Phần Lan dưới cực quang",
+                        painter = painterResource(id = R.drawable.img_nordic_aurora_banner_1798103123596),
+                        contentDescription = "Cảnh hồ Phần Lan dưới cực quang",
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.matchParentSize()
                     )
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .matchParentSize()
                             .background(
                                 Brush.verticalGradient(
                                     colors = listOf(
-                                        Color.Transparent,
-                                        Color(0xCC001B47)
+                                        Color(0x33001B47),
+                                        Color(0xE0001B47)
                                     )
                                 )
                             )
                     )
                     Column(
                         modifier = Modifier
-                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
                             .padding(20.dp)
                     ) {
+                        Spacer(modifier = Modifier.height(44.dp))
                         Surface(
                             color = MaterialTheme.colorScheme.secondary,
                             shape = RoundedCornerShape(999.dp)
                         ) {
                             Text(
-                                text = "SUOMI PRO · TIẾNG PHẦN LAN VOXEL",
+                                text = "SUOMI PRO · TIẾNG PHẦN LAN TOÀN DIỆN",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSecondary,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -143,7 +148,7 @@ fun AuthScreen(
                         Text(
                             text = stringResource(R.string.tagline_subtitle),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.9f)
+                            color = Color.White.copy(alpha = 0.92f)
                         )
                     }
                 }
@@ -156,23 +161,23 @@ fun AuthScreen(
                 ) {
                     FeatureHighlightRow(
                         icon = Icons.Filled.MenuBook,
-                        title = "Đọc báo & Mổ xẻ đồng loạt siêu gọn",
-                        subtitle = "Dán văn bản hoặc link Yle — các câu chạy song song, giữ gọn Dịch tự nhiên, Cấu trúc câu và Phân tích từng từ."
+                        title = "Đọc & Mổ xẻ câu + 128 Công thức ngữ pháp",
+                        subtitle = "Phân tích từng từ, biến cách, K-P-T, rektio đồng loạt và tra cứu nhanh 128 công thức từ A1 đến B2."
                     )
                     FeatureHighlightRow(
                         icon = Icons.Filled.Style,
-                        title = "Flashcard AI xếp lịch mỗi ngày + Xuất Anki",
-                        subtitle = "AI tự trộn từ cũ khó nhớ và từ mới theo độ khó mỗi ngày, hỗ trợ xuất file AnkiDroid nhanh."
+                        title = "Flashcard SRS 4 mức độ + Xuất Anki",
+                        subtitle = "Tự tính lịch ôn thông minh (1 → 3 → 7 → 14 → 30 → 60 ngày), lưu trên máy và xuất file AnkiDroid."
                     )
                     FeatureHighlightRow(
                         icon = Icons.Filled.AutoAwesome,
-                        title = "Xưởng Truyện Tranh Liên Hoàn AI",
-                        subtitle = "Chọn 10 từ mới để AI sáng tác & vẽ liên tiếp từng trang truyện phong cách Doraemon, Songoku hay Minecraft."
+                        title = "Truyện tranh 4 khung Mèo Lumi & Minh",
+                        subtitle = "AI viết thoại Phần–Việt từ từ mới + Prompt tiếng Anh 2×2 đồng nhất để vẽ & tải ảnh lên từng trang."
                     )
                     FeatureHighlightRow(
                         icon = Icons.Filled.Translate,
-                        title = "Thế giới học khối Voxel sinh động",
-                        subtitle = "Tích lũy XP, nghe giọng Phần Lan chuẩn/chậm và đồng bộ kho từ vựng an toàn trên đám mây."
+                        title = "Nghe/Nói, YouTube, Viết/Dịch & Luyện YKI",
+                        subtitle = "Luyện phát âm, phụ đề YouTube song ngữ, chấm bài viết và luyện thi trắc nghiệm có đếm giờ."
                     )
                 }
 
@@ -247,8 +252,24 @@ fun AuthScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                TextButton(
+                    onClick = { showPrivacySheet = true },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("auth_privacy_policy_button")
+                ) {
+                    Text(
+                        text = "Chính sách quyền riêng tư & Điều khoản",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
         }
+    }
+
+    if (showPrivacySheet) {
+        PrivacyPolicyModalSheet(onDismiss = { showPrivacySheet = false })
     }
 }
 

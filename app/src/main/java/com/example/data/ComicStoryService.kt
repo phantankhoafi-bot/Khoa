@@ -1,21 +1,21 @@
 package com.example.data
 
-import android.graphics.Bitmap
 import android.util.Log
 import com.example.model.CefrLevel
 import com.example.model.ComicChapter
 import com.example.model.ComicPanel
 import com.example.model.ComicStyle
+import com.example.model.FlashcardAiExample
+import com.example.model.FlashcardAiInsight
+import com.example.model.ORIGINAL_CHARACTER_BIBLE_EN
 import com.example.model.SavedWord
-import com.example.model.SmartCardScheduleItem
-import com.example.model.SmartDailyPlan
+import com.example.model.WeaknessOverview
+import com.example.util.AiUsageQuotaManager
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
-import com.google.firebase.ai.type.ImagePart
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
-import com.google.firebase.ai.type.ResponseModality
 import com.google.firebase.ai.type.ResponseStoppedException
 import com.google.firebase.ai.type.Schema
 import com.google.firebase.ai.type.ServerException
@@ -36,50 +36,66 @@ import java.util.UUID
 private const val TAG = "ComicStoryService"
 private const val TEXT_PRIMARY_MODEL = "gemini-4-hydrogen"
 private const val TEXT_FALLBACK_MODEL = "gemini-3.5-flash-lite"
-private const val IMAGE_MODEL = "gemini-nano-banana-2.1"
 
-private const val SCRIPT_PRIMARY_TIMEOUT_MS = 25_000L
+private const val SCRIPT_PRIMARY_TIMEOUT_MS = 28_000L
 private const val SCRIPT_FALLBACK_TIMEOUT_MS = 35_000L
-private const val IMAGE_GENERATION_TIMEOUT_MS = 60_000L
+private const val HELPER_TIMEOUT_MS = 25_000L
 
+/**
+ * Generates:
+ * 1. Continuous 4-panel Finnish/Vietnamese comic scripts + consistent English 2x2 image prompt
+ *    (NO image generation API call — user copies the English prompt to an external image AI and uploads the image back).
+ * 2. Flashcard AI example sentences & weakness tips ONLY (SRS schedule is strictly computed in Kotlin code).
+ */
 class ComicStoryService {
 
     private val comicScriptSchema: Schema = Schema.obj(
         properties = mapOf(
-            "titleFi" to Schema.string(description = "Tiêu đề ngắn tiếng Phần Lan cho trang truyện này."),
-            "titleVi" to Schema.string(description = "Tiêu đề tiếng Việt vui nhộn kiểu truyện tranh tập tiếp theo."),
-            "recapForNextEpisode" to Schema.string(description = "Tóm tắt 1-2 câu diễn biến cuối trang để nối mạch sang trang truyện tiếp theo."),
+            "titleFi" to Schema.string(description = "Short natural Finnish episode title."),
+            "titleVi" to Schema.string(description = "Fun Vietnamese comic episode title."),
+            "recapForNextEpisode" to Schema.string(description = "1-2 Vietnamese sentences summarizing where Meo U and Minh end up so the next page continues seamlessly."),
             "panels" to Schema.array(
                 items = Schema.obj(
                     properties = mapOf(
-                        "panelNumber" to Schema.integer(description = "Số khung tranh từ 1 đến 4."),
-                        "sceneDescriptionEn" to Schema.string(description = "Vivid visual description in English for the comic artist showing action, characters, props, and expressions in this panel."),
-                        "finnishDialogue" to Schema.string(description = "Lời thoại tiếng Phần Lan tự nhiên, ngắn gọn (1-2 câu) có lồng ghép tự nhiên các từ mới được giao."),
-                        "vietnameseTranslation" to Schema.string(description = "Dịch tiếng Việt vui nhộn, sát nghĩa cho lời thoại khung tranh này."),
+                        "panelNumber" to Schema.integer(description = "Panel index from 1 to 4."),
+                        "settingEn" to Schema.string(description = "Detailed English description of the location, background, lighting, and props in this panel."),
+                        "actionEn" to Schema.string(description = "Specific English description of what Meo U and Minh are doing physically in this panel."),
+                        "expressionEn" to Schema.string(description = "Specific English description of each character's facial expression and body language."),
+                        "cameraAngleEn" to Schema.string(description = "Explicit camera shot and angle in English (e.g., 'wide establishing shot at eye level', 'medium two-shot', 'close-up comedic reaction shot', 'dynamic slightly low-angle shot')."),
+                        "finnishDialogue" to Schema.string(description = "Natural, grammatically correct Finnish dialogue (1-2 short sentences) weaving in target vocabulary words."),
+                        "vietnameseTranslation" to Schema.string(description = "Concise, lively, accurate Vietnamese translation of the Finnish dialogue."),
                         "usedWords" to Schema.array(
                             items = Schema.string(),
-                            description = "Các từ mục tiêu đã xuất hiện trong khung tranh này."
+                            description = "Target Finnish vocabulary words used in this panel."
                         )
                     )
                 ),
-                description = "Đúng 4 khung tranh tạo thành 1 trang truyện tranh hoàn chỉnh và kết mở sang tập sau."
+                description = "Exactly 4 panels forming one complete comic page with a light cliffhanger for the next page."
             )
         )
     )
 
-    private val smartPlanSchema: Schema = Schema.obj(
+    private val flashcardCoachSchema: Schema = Schema.obj(
         properties = mapOf(
-            "headlineVi" to Schema.string(description = "Lời nhắn động viên ngắn gọn bằng tiếng Việt cho buổi ôn flashcard hôm nay."),
-            "orderedItems" to Schema.array(
+            "examples" to Schema.array(
                 items = Schema.obj(
                     properties = mapOf(
-                        "wordId" to Schema.string(description = "ID chính xác của từ trong danh sách đầu vào."),
-                        "priorityScore" to Schema.integer(description = "Điểm ưu tiên ôn tập từ 1 đến 100 (càng cao càng cần học trước)."),
-                        "difficultyTagVi" to Schema.string(description = "Nhãn ngắn (vd: 'Từ mới hôm nay', 'Khó nhớ · Ôn gấp', 'Dễ nhầm K-P-T', 'Củng cố')."),
-                        "reasonVi" to Schema.string(description = "Lý do ngắn gọn 6-12 từ giải thích vì sao AI xếp từ này vào lượt hôm nay.")
+                        "finnish" to Schema.string(description = "Natural everyday Finnish sentence using the target word."),
+                        "vietnamese" to Schema.string(description = "Concise, natural Vietnamese translation.")
                     )
                 ),
-                description = "Danh sách các từ được AI sắp xếp xen kẽ từ cũ khó nhớ và từ mới để học hiệu quả nhất hôm nay."
+                description = "Exactly 2 practical everyday Finnish example sentences."
+            ),
+            "weaknessTipVi" to Schema.string(description = "Short Vietnamese memory/grammar tip (1-2 sentences) highlighting tricky endings, K-P-T, rektio, or common mistakes for Vietnamese learners.")
+        )
+    )
+
+    private val weaknessOverviewSchema: Schema = Schema.obj(
+        properties = mapOf(
+            "summaryVi" to Schema.string(description = "1-2 concise Vietnamese sentences diagnosing the main pattern behind the user's frequently forgotten Finnish words."),
+            "focusPoints" to Schema.array(
+                items = Schema.string(),
+                description = "3 short, actionable Vietnamese bullet tips (each under 18 words) on what to practice next."
             )
         )
     )
@@ -96,11 +112,15 @@ class ComicStoryService {
             systemInstruction = content {
                 text(
                     """
-                    Bạn là họa sĩ kịch bản truyện tranh giáo dục tiếng Phần Lan cực kỳ hài hước và sáng tạo (phong cách Doraemon / Songoku / Minecraft).
-                    NHIỆM VỤ:
-                    - Luôn tạo ĐÚNG 4 khung tranh cho 1 trang truyện liên hoàn (nối tiếp cốt truyện tập trước nếu có).
-                    - Phải lồng ghép TẤT CẢ các từ vựng tiếng Phần Lan mục tiêu một cách tự nhiên, đúng ngữ pháp tiếng Phần Lan (được phép chia cách/thì tự nhiên, tuyệt đối không bịa từ sai).
-                    - Mỗi khung tranh phải có câu thoại tiếng Phần Lan rõ ràng, ngắn gọn, dễ nhớ, kèm dịch tiếng Việt dí dỏm và mô tả cảnh chi tiết bằng tiếng Anh cho họa sĩ vẽ minh họa.
+                    You are a creative Finnish-learning comic scriptwriter featuring two 100% ORIGINAL characters:
+                    - Mèo Lumi (an original plump warm ginger-orange and cream Nordic tabby cat with tufted ears, emerald eyes, a forest-green knitted scarf, and a small tan leather shoulder satchel)
+                    - Minh (a cheerful Vietnamese learner living in Finland)
+                    NEVER mention, imitate, or reference any copyrighted characters, franchises, or brands.
+                    RULES:
+                    1. Write EXACTLY 4 panels for 1 continuous comic page (continuing the previous page's recap if provided).
+                    2. Weave ALL target Finnish words naturally and grammatically into the 4 panels' Finnish dialogues (conjugate/inflect naturally in real Finnish).
+                    3. Keep Finnish dialogues natural and crisp (1-2 short sentences per panel) with lively, accurate Vietnamese translations.
+                    4. For each panel, provide vivid ENGLISH visual directions in settingEn, actionEn, expressionEn, and cameraAngleEn — never include any dialogue text inside the visual descriptions because the image must have EMPTY speech bubbles.
                     """.trimIndent()
                 )
             }
@@ -109,24 +129,26 @@ class ComicStoryService {
     private val primaryScriptModel by lazy { buildScriptModel(TEXT_PRIMARY_MODEL, ThinkingLevel.LOW) }
     private val fallbackScriptModel by lazy { buildScriptModel(TEXT_FALLBACK_MODEL, ThinkingLevel.MINIMAL) }
 
-    private val smartPlannerModel by lazy {
+    private val flashcardCoachModel by lazy {
         Firebase.ai.generativeModel(
             modelName = TEXT_FALLBACK_MODEL,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
-                responseSchema = smartPlanSchema
-                maxOutputTokens = 4096
+                responseSchema = flashcardCoachSchema
+                maxOutputTokens = 1024
                 thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
             }
         )
     }
 
-    // Minimal, safe zero-configuration baseline per Firebase AI Logic image-generation guidelines (1:1 1K canvas)
-    private val comicImageModel by lazy {
+    private val weaknessOverviewModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = IMAGE_MODEL,
+            modelName = TEXT_FALLBACK_MODEL,
             generationConfig = generationConfig {
-                responseModalities = listOf(ResponseModality.IMAGE)
+                responseMimeType = "application/json"
+                responseSchema = weaknessOverviewSchema
+                maxOutputTokens = 1024
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
             }
         )
     }
@@ -152,22 +174,23 @@ class ComicStoryService {
         episodeNumber: Int,
         previousRecap: String?
     ): ComicChapter {
+        AiUsageQuotaManager.consumeOrThrow()
         val wordSummary = words.joinToString("\n") { w ->
             "- ${w.finnish} (${w.vietnamese.ifBlank { "từ tiếng Phần Lan" }})"
         }
         val continuityBlock = if (!previousRecap.isNullOrBlank()) {
-            "Tóm tắt tập trước (Trang ${episodeNumber - 1}) để nối tiếp mạch truyện tự nhiên:\n$previousRecap"
+            "Continue directly from Page ${episodeNumber - 1} recap:\n$previousRecap"
         } else {
-            "Đây là Trang 1 (tập mở đầu) của bộ truyện tranh hành trình học tiếng Phần Lan!"
+            "This is Page 1 (opening episode) of Mèo Lumi & Minh's humorous everyday adventure in Finland."
         }
 
         val prompt = """
-            Phong cách truyện: ${style.labelVi} (${style.subtitleVi}).
-            Trình độ tiếng Phần Lan của người đọc: ${level.code}.
-            Tập hiện tại: Trang $episodeNumber.
+            Visual mood: ${style.labelVi} (${style.subtitleVi}).
+            Learner CEFR level: ${level.code}.
+            Current Page: Page $episodeNumber.
             $continuityBlock
 
-            Hãy lồng ghép ĐẦY ĐỦ tất cả các từ tiếng Phần Lan sau vào 4 khung tranh của Trang $episodeNumber:
+            Weave ALL of these Finnish target words naturally into the 4 panels:
             $wordSummary
         """.trimIndent()
 
@@ -188,7 +211,7 @@ class ComicStoryService {
             throw e
         } catch (e: Throwable) {
             if (!isTransient(e)) throw e
-            Log.w(TAG, "Primary comic script model failed transiently, using fallback", e)
+            Log.w(TAG, "Primary comic script model failed transiently, switching to fallback", e)
             streamFallbackScript(prompt)
         }
 
@@ -210,7 +233,10 @@ class ComicStoryService {
                     add(
                         ComicPanel(
                             panelNumber = obj.optInt("panelNumber", i + 1),
-                            sceneDescriptionEn = obj.optString("sceneDescriptionEn", ""),
+                            settingEn = obj.optString("settingEn", "Cozy snowy Finnish street."),
+                            actionEn = obj.optString("actionEn", "Meo U and Minh interact playfully."),
+                            expressionEn = obj.optString("expressionEn", "Bright curious expressions."),
+                            cameraAngleEn = obj.optString("cameraAngleEn", "Medium eye-level shot."),
                             finnishDialogue = obj.optString("finnishDialogue", ""),
                             vietnameseTranslation = obj.optString("vietnameseTranslation", ""),
                             usedWords = usedList
@@ -220,17 +246,64 @@ class ComicStoryService {
             }
         }
 
+        val titleFi = json.optString("titleFi", "Sivu $episodeNumber")
+        val titleVi = json.optString("titleVi", "Trang $episodeNumber: Cuộc phiêu lưu của Mèo Lumi")
+        val englishPrompt = composeConsistent2x2Prompt(
+            episodeNumber = episodeNumber,
+            style = style,
+            panels = panels
+        )
+
         return ComicChapter(
             id = UUID.randomUUID().toString(),
             episodeNumber = episodeNumber,
-            titleVi = json.optString("titleVi", "Trang $episodeNumber: Cuộc phiêu lưu tiếng Phần Lan"),
-            titleFi = json.optString("titleFi", "Osa $episodeNumber"),
+            titleVi = titleVi,
+            titleFi = titleFi,
             style = style,
             targetWords = words.map { it.finnish },
             panels = panels,
+            englishImagePrompt = englishPrompt,
             recapForNextEpisode = json.optString("recapForNextEpisode", ""),
-            isGeneratingImage = true
+            attachedImagePath = null
         )
+    }
+
+    /**
+     * Deterministically composes a rich, copy-ready English 2x2 comic page prompt
+     * that locks character design, art style, 4 panel details, and strictly BLANK speech bubbles (NO TEXT).
+     */
+    private fun composeConsistent2x2Prompt(
+        episodeNumber: Int,
+        style: ComicStyle,
+        panels: List<ComicPanel>
+    ): String {
+        val positions = listOf("Top-Left", "Top-Right", "Bottom-Left", "Bottom-Right")
+        val panelsBlock = panels.take(4).mapIndexed { index, p ->
+            val pos = positions.getOrElse(index) { "Panel ${p.panelNumber}" }
+            """
+            - Panel ${p.panelNumber} ($pos):
+              * Camera Angle: ${p.cameraAngleEn}
+              * Setting: ${p.settingEn}
+              * Action: ${p.actionEn}
+              * Expressions: ${p.expressionEn}
+              * Speech Bubble: Place 1 clean, completely BLANK white comic speech bubble pointing toward the speaker (NO text inside).
+            """.trimIndent()
+        }.joinToString("\n\n")
+
+        return """
+            Create ONE single full-color 4-panel comic book page (Page $episodeNumber of a continuing series) laid out as a crisp, symmetrical 2x2 grid (Top-Left = Panel 1, Top-Right = Panel 2, Bottom-Left = Panel 3, Bottom-Right = Panel 4) with neat thin black panel frames and clean white gutters.
+
+            $ORIGINAL_CHARACTER_BIBLE_EN
+
+            ART STYLE & COLOR LOCK (keep identical across every page of the series):
+            ${style.artStyleLockEn}
+
+            STRICT NO-TEXT RULE (CRITICAL):
+            Every speech bubble MUST be 100% BLANK pure white inside. Do NOT draw ANY text, letters, words, numbers, sound effects, signs, captions, or watermarks anywhere in the entire image.
+
+            PANEL-BY-PANEL DIRECTIONS:
+            $panelsBlock
+        """.trimIndent()
     }
 
     private suspend fun streamFallbackScript(prompt: String): String {
@@ -243,104 +316,96 @@ class ComicStoryService {
         }
     }
 
-    suspend fun generateComicPageArtwork(chapter: ComicChapter): Bitmap {
-        val panelPrompts = chapter.panels.take(4).joinToString("\n") { p ->
-            "Panel ${p.panelNumber}: ${p.sceneDescriptionEn} (Short speech bubble in Finnish: \"${p.finnishDialogue.take(65)}\")"
-        }
-        val imagePrompt = """
-            Create a single full-color 4-panel comic book page arranged in a clean 2x2 grid (Panel 1 top-left, Panel 2 top-right, Panel 3 bottom-left, Panel 4 bottom-right) with bold black panel borders and white gutters.
-            Art Style: ${chapter.style.artPromptDirective}
-            Episode ${chapter.episodeNumber}: ${chapter.titleFi}.
-            Consistent recurring characters across all 4 panels, expressive faces, humorous visual storytelling, colorful and lively!
-            $panelPrompts
-        """.trimIndent()
-
-        val bitmap = withTimeout(IMAGE_GENERATION_TIMEOUT_MS) {
-            val response = comicImageModel.generateContent(imagePrompt)
-            response.candidates.firstOrNull()
-                ?.content?.parts
-                ?.filterIsInstance<ImagePart>()
-                ?.firstOrNull()
-                ?.image
-        }
-
-        return bitmap ?: throw IllegalStateException("Mô hình vẽ truyện chưa trả về ảnh. Hãy bấm Vẽ lại trang này.")
-    }
-
-    suspend fun buildSmartDailyFlashcardPlan(
-        words: List<SavedWord>,
+    /**
+     * AI helper strictly for generating 2 fresh everyday Finnish examples and a concise weakness tip
+     * for a flashcard (never decides review intervals or schedule).
+     */
+    suspend fun generateFlashcardExamplesAndTip(
+        word: SavedWord,
+        frequentlyForgottenWords: List<SavedWord>,
         level: CefrLevel
-    ): SmartDailyPlan {
-        if (words.isEmpty()) {
-            return SmartDailyPlan(
-                headlineVi = "Chưa có từ vựng nào trong Rương từ. Hãy lưu từ mới từ tab Đọc báo!",
-                items = emptyList(),
-                generatedByAi = false
-            )
-        }
-
-        // Send up to 30 most relevant words to AI for difficulty-aware ordering
-        val nowMs = System.currentTimeMillis()
-        val candidates = words.sortedWith(
-            compareBy<SavedWord> { it.masteryLevel }
-                .thenBy { it.reviewCount }
-                .thenByDescending { it.createdAt?.toDate()?.time ?: 0L }
-        ).take(30)
-
-        val serialized = candidates.joinToString("\n") { w ->
-            val createdMs = w.createdAt?.toDate()?.time ?: nowMs
-            val updatedMs = w.updatedAt?.toDate()?.time ?: 0L
-            val ageHours = ((nowMs - createdMs).coerceAtLeast(0L) / 3_600_000L)
-            val daysSinceReview = if (w.reviewCount == 0L || updatedMs == 0L) 999L else ((nowMs - updatedMs).coerceAtLeast(0L) / 86_400_000L)
-            "id=${w.id} | fi=${w.finnish} | vi=${w.vietnamese} | mastery=${w.masteryLevel}/5 | reviews=${w.reviewCount} | addedHoursAgo=$ageHours | daysSinceReview=$daysSinceReview"
+    ): FlashcardAiInsight {
+        AiUsageQuotaManager.consumeOrThrow()
+        val weakContext = if (frequentlyForgottenWords.isNotEmpty()) {
+            "Một số từ người học hay quên gần đây: " +
+                frequentlyForgottenWords.take(6).joinToString(", ") { "${it.finnish} (${it.vietnamese})" }
+        } else {
+            "Người học đang ôn đều đặn trình độ ${level.code}."
         }
 
         val prompt = """
-            Bạn là hệ thống SRS thông minh cho người Việt học tiếng Phần Lan trình độ ${level.code}.
-            Hãy sắp xếp danh sách từ vựng sau thành thứ tự ôn Flashcard tối ưu cho HÔM NAY:
-            - Xen kẽ hợp lý giữa TỪ CŨ khó nhớ / mastery thấp / lâu chưa ôn và TỪ MỚI vừa nạp gần đây.
-            - Đánh giá độ khó tiếng Phần Lan thực tế (từ dài, từ ghép, biến âm K-P-T, phân từ, động từ rektio khó được ưu tiên cao hơn).
-            - GIỮ ĐÚNG wordId y hệt đầu vào.
+            Từ mục tiêu tiếng Phần Lan: "${word.finnish}"
+            Nghĩa tiếng Việt: "${word.vietnamese}"
+            Loại từ / biến cách: "${word.wordType} ${word.keyForms}".
+            Trình độ: ${level.code}.
+            $weakContext
 
-            Danh sách từ:
-            $serialized
+            Hãy tạo đúng 2 câu ví dụ tiếng Phần Lan tự nhiên hằng ngày (kèm dịch tiếng Việt ngắn gọn) sử dụng từ "${word.finnish}", và 1 mẹo ngắn gọn (1-2 câu tiếng Việt) chỉ ra điểm dễ sai (K-P-T, cách/rektio, dễ nhầm nghĩa) giúp nhớ lâu.
         """.trimIndent()
 
-        val jsonStr = withTimeout(25_000L) {
+        val jsonStr = withTimeout(HELPER_TIMEOUT_MS) {
             val sb = StringBuilder()
-            smartPlannerModel.generateContentStream(prompt).collect { chunk ->
+            flashcardCoachModel.generateContentStream(prompt).collect { chunk ->
                 sb.append(chunk.text.orEmpty())
             }
             sb.toString()
         }
 
         val json = JSONObject(jsonStr)
-        val headline = json.optString("headlineVi", "AI đã trộn từ cũ khó nhớ và từ mới hôm nay theo độ khó của bạn!")
-        val arr = json.optJSONArray("orderedItems")
-        val validIds = candidates.map { it.id }.toSet()
-        val items = buildList {
+        val arr = json.optJSONArray("examples")
+        val examples = buildList {
             if (arr != null) {
                 for (i in 0 until arr.length()) {
                     val obj = arr.optJSONObject(i) ?: continue
-                    val id = obj.optString("wordId", "")
-                    if (id in validIds) {
-                        add(
-                            SmartCardScheduleItem(
-                                wordId = id,
-                                priorityScore = obj.optInt("priorityScore", 50),
-                                difficultyTagVi = obj.optString("difficultyTagVi", "Ôn hôm nay"),
-                                reasonVi = obj.optString("reasonVi", "Cần củng cố hôm nay")
-                            )
-                        )
-                    }
+                    val fi = obj.optString("finnish", "").trim()
+                    val vi = obj.optString("vietnamese", "").trim()
+                    if (fi.isNotEmpty()) add(FlashcardAiExample(fi, vi))
                 }
             }
         }
+        return FlashcardAiInsight(
+            wordId = word.id,
+            examples = examples,
+            weaknessTipVi = json.optString("weaknessTipVi", "Chú ý chia đúng đuôi cách theo động từ đi kèm.")
+        )
+    }
 
-        return SmartDailyPlan(
-            headlineVi = headline,
-            items = items,
-            generatedByAi = items.isNotEmpty()
+    suspend fun analyzeWeaknessOverview(
+        weakWords: List<SavedWord>,
+        level: CefrLevel
+    ): WeaknessOverview {
+        AiUsageQuotaManager.consumeOrThrow()
+        val listText = weakWords.take(15).joinToString("\n") {
+            "- ${it.finnish} (${it.vietnamese}) ${it.keyForms}"
+        }
+        val prompt = """
+            Người học tiếng Phần Lan trình độ ${level.code} hay quên những từ sau:
+            $listText
+
+            Hãy nhận xét ngắn gọn điểm yếu chung của nhóm từ này (vd: biến âm K-P-T, đuôi partitiivi/illatiivi, động từ rektio, từ ghép dài...) và gợi ý 3 mẹo tập trung thực tế bằng tiếng Việt.
+        """.trimIndent()
+
+        val jsonStr = withTimeout(HELPER_TIMEOUT_MS) {
+            val sb = StringBuilder()
+            weaknessOverviewModel.generateContentStream(prompt).collect { chunk ->
+                sb.append(chunk.text.orEmpty())
+            }
+            sb.toString()
+        }
+
+        val json = JSONObject(jsonStr)
+        val arr = json.optJSONArray("focusPoints")
+        val points = buildList {
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val p = arr.optString(i, "").trim()
+                    if (p.isNotEmpty()) add(p)
+                }
+            }
+        }
+        return WeaknessOverview(
+            summaryVi = json.optString("summaryVi", "Bạn nên chú ý gốc từ và đuôi biến cách khi ôn lại các từ này."),
+            focusPoints = points
         )
     }
 }

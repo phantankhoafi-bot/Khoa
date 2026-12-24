@@ -93,10 +93,10 @@ object ArticleFetcher {
                 val body = paragraphs.joinToString("\n\n")
                 Result.success(FetchedArticle(url = normalized, title = title, bodyText = body))
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             Result.failure(
                 IllegalStateException(
-                    "Không thể kết nối lấy bài báo (${e.localizedMessage ?: "lỗi mạng"}). Vui lòng dán trực tiếp đoạn văn tiếng Phần Lan vào ô bên dưới."
+                    "Không thể kết nối lấy bài viết (mạng yếu hoặc trang chặn tải tự động). Bạn hãy copy và dán trực tiếp đoạn văn tiếng Phần Lan vào ô bên dưới."
                 )
             )
         }

@@ -1,5 +1,14 @@
 package com.example.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -15,6 +24,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -22,9 +32,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -32,10 +47,12 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -49,6 +66,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -64,10 +82,12 @@ import com.example.ui.components.VoxelGold
 import com.example.ui.components.VoxelGrassDark
 import com.example.ui.components.VoxelGrassGreen
 import com.example.ui.theme.SuomiBorder
+import com.example.ui.theme.SuomiCyanPrimary
 import com.example.ui.theme.SuomiSurfaceElevated
 import com.example.ui.theme.SuomiSurfaceInput
 import com.example.ui.theme.SuomiTealBright
 import com.example.ui.theme.SuomiVioletAi
+import java.io.File
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -79,28 +99,43 @@ fun ComicStudioSection(
     comicError: String?,
     onSelectStyle: (ComicStyle) -> Unit,
     onGenerateNextChapter: (Set<String>, String) -> Unit,
-    onRetryArtwork: (String) -> Unit,
-    onSpeakFinnish: (String) -> Unit
+    onAttachImageToChapter: (String, Uri) -> Unit,
+    onSpeakFinnish: (String) -> Unit,
+    onShowMessage: (String) -> Unit
 ) {
-    // Auto-pick newest 10 saved words whenever list first arrives
-    val newestTen = remember(savedWords) {
+    val context = LocalContext.current
+    val newestWords = remember(savedWords) {
         savedWords.sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }.take(15)
     }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var customWordsInput by remember { mutableStateOf("") }
+    var pendingUploadChapterId by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(newestTen) {
-        if (selectedIds.isEmpty() && newestTen.isNotEmpty()) {
-            selectedIds = newestTen.take(10).map { it.id }.toSet()
+    // Zero-permission Android Photo Picker for attaching user-generated comic page images
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val chapterId = pendingUploadChapterId
+        pendingUploadChapterId = null
+        if (uri != null && chapterId != null) {
+            onAttachImageToChapter(chapterId, uri)
         }
     }
 
+    LaunchedEffect(newestWords) {
+        if (selectedIds.isEmpty() && newestWords.isNotEmpty()) {
+            selectedIds = newestWords.take(10).map { it.id }.toSet()
+        }
+    }
+
+    val latestEpisodeNumber = chapters.maxOfOrNull { it.episodeNumber } ?: 0
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 96.dp),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 6.dp, bottom = 36.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // --- Hero Voxel Manga Studio Banner ---
+        // --- Hero Voxel Comic Studio Banner ---
         item {
             VoxelComicStudioBanner(
                 chaptersCount = chapters.size,
@@ -112,7 +147,7 @@ fun ComicStudioSection(
         item {
             VoxelBlockCard(accentColor = VoxelAmethyst) {
                 Text(
-                    text = "🎨 1. CHỌN PHONG CÁCH TRUYỆN TRANH",
+                    text = "1. CHỌN PHONG CÁCH MÈO LUMI (NHÂN VẬT GỐC ĐỒNG NHẤT)",
                     style = MaterialTheme.typography.labelLarge,
                     color = VoxelAmethyst,
                     fontWeight = FontWeight.ExtraBold
@@ -144,7 +179,7 @@ fun ComicStudioSection(
                             ) {
                                 Text(text = style.emoji, style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    text = style.labelVi.removePrefix("Kiểu "),
+                                    text = style.labelVi.removePrefix("Mèo Lumi "),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = Color.White,
@@ -158,19 +193,19 @@ fun ComicStudioSection(
                 Spacer(modifier = Modifier.height(12.dp))
 
                 Text(
-                    text = "💎 2. TỪ MỚI ĐƯA VÀO TRANG ${chapters.size + 1} (chọn tối đa 10 từ)",
+                    text = "💎 2. TỪ ĐANG HỌC CHO TRANG ${chapters.size + 1} (tối đa 10 từ)",
                     style = MaterialTheme.typography.labelLarge,
                     color = VoxelDiamond,
                     fontWeight = FontWeight.ExtraBold
                 )
                 Spacer(modifier = Modifier.height(6.dp))
 
-                if (newestTen.isNotEmpty()) {
+                if (newestWords.isNotEmpty()) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        newestTen.forEach { word ->
+                        newestWords.forEach { word ->
                             val picked = word.id in selectedIds
                             Surface(
                                 onClick = {
@@ -221,8 +256,8 @@ fun ComicStudioSection(
                     onValueChange = { customWordsInput = it },
                     placeholder = {
                         Text(
-                            if (newestTen.isEmpty()) "Gõ vài từ mới (vd: kahvi, lumi, sauna, ystävä, matkustaa...)"
-                            else "Hoặc gõ thêm từ mới cách nhau dấu phẩy..."
+                            if (newestWords.isEmpty()) "Nhập từ mới (vd: kahvi, lumi, sauna, ystävä, matkustaa...)"
+                            else "Hoặc nhập thêm từ mới cách nhau dấu phẩy..."
                         )
                     },
                     singleLine = false,
@@ -244,12 +279,29 @@ fun ComicStudioSection(
                         color = MaterialTheme.colorScheme.errorContainer,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = comicError,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(10.dp)
-                        )
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = comicError,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = { onGenerateNextChapter(selectedIds, customWordsInput) },
+                                colors = ButtonDefaults.buttonColors(containerColor = SuomiVioletAi),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.testTag("comic_error_retry_button")
+                            ) {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Thử lại", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                            }
+                        }
                     }
                 }
 
@@ -262,7 +314,7 @@ fun ComicStudioSection(
                     colors = ButtonDefaults.buttonColors(containerColor = SuomiVioletAi),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp)
+                        .heightIn(min = 52.dp)
                         .testTag("generate_comic_page_button")
                 ) {
                     if (isGeneratingScript) {
@@ -273,7 +325,7 @@ fun ComicStudioSection(
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = "AI đang sáng tác Trang ${chapters.size + 1}...",
+                            text = "AI đang viết Trang ${chapters.size + 1} + Prompt 2×2...",
                             color = Color.White,
                             fontWeight = FontWeight.Bold
                         )
@@ -282,9 +334,9 @@ fun ComicStudioSection(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = if (chapters.isEmpty()) {
-                                "✨ Tạo Trang 1 Truyện Tranh Từ Mới"
+                                "✨ Tạo Trang 1 + Prompt vẽ ảnh 2×2"
                             } else {
-                                "✨ Vẽ tiếp Trang ${chapters.size + 1} (Nối cốt truyện)"
+                                "✨ Tạo Trang tiếp (Trang ${chapters.size + 1})"
                             },
                             color = Color.White,
                             fontWeight = FontWeight.ExtraBold
@@ -294,11 +346,26 @@ fun ComicStudioSection(
             }
         }
 
-        // --- Serialized Comic Chapters Feed (Newest first so user sees freshly crafted page immediately) ---
+        // --- Serialized Comic Chapters (Newest first so freshly created page is immediately visible) ---
         items(chapters.reversed(), key = { it.id }) { chapter ->
             ComicChapterCard(
                 chapter = chapter,
-                onRetryArtwork = { onRetryArtwork(chapter.id) },
+                isLatestPage = chapter.episodeNumber == latestEpisodeNumber,
+                isGeneratingNext = isGeneratingScript,
+                onCopyPrompt = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(
+                        ClipData.newPlainText("SUOMI PRO Comic Prompt Page ${chapter.episodeNumber}", chapter.englishImagePrompt)
+                    )
+                    onShowMessage("📋 Đã chép Prompt tiếng Anh Trang ${chapter.episodeNumber}! Dán sang AI vẽ ảnh rồi tải ảnh lên đây.")
+                },
+                onUploadImageClick = {
+                    pendingUploadChapterId = chapter.id
+                    photoPickerLauncher.launch(
+                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    )
+                },
+                onGenerateNextPage = { onGenerateNextChapter(selectedIds, customWordsInput) },
                 onSpeakFinnish = onSpeakFinnish
             )
         }
@@ -309,9 +376,19 @@ fun ComicStudioSection(
 @Composable
 private fun ComicChapterCard(
     chapter: ComicChapter,
-    onRetryArtwork: () -> Unit,
+    isLatestPage: Boolean,
+    isGeneratingNext: Boolean,
+    onCopyPrompt: () -> Unit,
+    onUploadImageClick: () -> Unit,
+    onGenerateNextPage: () -> Unit,
     onSpeakFinnish: (String) -> Unit
 ) {
+    var showFullPrompt by remember(chapter.id) { mutableStateOf(false) }
+
+    val loadedBitmap: Bitmap? = remember(chapter.attachedImagePath) {
+        decodeSampledBitmap(chapter.attachedImagePath, maxDimension = 1440)
+    }
+
     VoxelBlockCard(accentColor = VoxelGold) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -355,69 +432,156 @@ private fun ComicChapterCard(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // --- Generated 4-Panel Manga Page Artwork ---
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(12.dp))
-                .background(SuomiSurfaceInput),
-            contentAlignment = Alignment.Center
-        ) {
-            when {
-                chapter.artworkBitmap != null -> {
-                    Image(
-                        bitmap = chapter.artworkBitmap.asImageBitmap(),
-                        contentDescription = "Trang truyện tranh ${chapter.episodeNumber}: ${chapter.titleVi}",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
+        // --- Uploaded Comic Image Slot (User uploads image created in external AI) ---
+        if (loadedBitmap != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(SuomiSurfaceInput),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    bitmap = loadedBitmap.asImageBitmap(),
+                    contentDescription = "Ảnh trang truyện ${chapter.episodeNumber}: ${chapter.titleVi}",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        } else {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = SuomiSurfaceInput,
+                border = BorderStroke(1.5.dp, SuomiBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "🖼️ Khung ảnh 2×2 Trang ${chapter.episodeNumber} (chưa gắn ảnh)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = VoxelDiamond,
+                        textAlign = TextAlign.Center
+                    )
+                    Text(
+                        text = "1) Bấm Copy prompt tiếng Anh bên dưới → 2) Dán sang AI vẽ ảnh (bong bóng để trống, không chữ) → 3) Bấm Tải ảnh lên để gắn vào trang này.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFCBD5E1),
+                        textAlign = TextAlign.Center
                     )
                 }
+            }
+        }
 
-                chapter.isGeneratingImage -> {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(20.dp)
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // --- Action Bar: Copy Prompt + Upload Image ---
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Button(
+                onClick = onCopyPrompt,
+                colors = ButtonDefaults.buttonColors(containerColor = SuomiCyanPrimary),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("comic_copy_prompt_${chapter.episodeNumber}")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.ContentCopy,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Copy prompt",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    maxLines = 1
+                )
+            }
+            Button(
+                onClick = onUploadImageClick,
+                colors = ButtonDefaults.buttonColors(containerColor = VoxelGrassDark),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .testTag("comic_upload_image_${chapter.episodeNumber}")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.AddPhotoAlternate,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(17.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (loadedBitmap == null) "Tải ảnh lên" else "Đổi ảnh",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1
+                )
+            }
+        }
+
+        // --- Expandable English 2x2 Image Prompt Box ---
+        Spacer(modifier = Modifier.height(8.dp))
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = SuomiSurfaceInput,
+            border = BorderStroke(1.dp, VoxelDiamond.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "📝 Prompt vẽ ảnh 2×2 (Tiếng Anh · Bong bóng trống)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = VoxelDiamond,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { showFullPrompt = !showFullPrompt },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
                     ) {
-                        CircularProgressIndicator(color = VoxelGold, strokeWidth = 3.dp)
                         Text(
-                            text = "🎨 AI họa sĩ đang vẽ 4 khung tranh màu (30–60 giây)...",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = VoxelGold,
-                            textAlign = TextAlign.Center
+                            text = if (showFullPrompt) "Thu gọn" else "Xem prompt",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = VoxelGold
                         )
-                        Text(
-                            text = "Bạn có thể đọc lời thoại 4 khung bên dưới trong lúc chờ tranh hiện ra!",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFCBD5E1),
-                            textAlign = TextAlign.Center
+                        Icon(
+                            imageVector = if (showFullPrompt) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                            contentDescription = null,
+                            tint = VoxelGold,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
-
-                else -> {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(18.dp)
-                    ) {
-                        Text(
-                            text = chapter.imageError ?: "Chưa tải được ảnh trang truyện.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error,
-                            textAlign = TextAlign.Center
-                        )
-                        Button(
-                            onClick = onRetryArtwork,
-                            colors = ButtonDefaults.buttonColors(containerColor = SuomiVioletAi)
-                        ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Vẽ lại trang tranh này", color = Color.White)
-                        }
-                    }
+                if (showFullPrompt) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = chapter.englishImagePrompt,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFE2E8F0)
+                    )
                 }
             }
         }
@@ -513,12 +677,62 @@ private fun ComicChapterCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = "➡️ Kết mở nối sang Trang ${chapter.episodeNumber + 1}: ${chapter.recapForNextEpisode}",
+                    text = "➡️ Nối mạch sang Trang ${chapter.episodeNumber + 1}: ${chapter.recapForNextEpisode}",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color.White,
                     modifier = Modifier.padding(10.dp)
                 )
             }
         }
+
+        if (isLatestPage) {
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onGenerateNextPage,
+                enabled = !isGeneratingNext,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.5.dp, VoxelAmethyst),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("comic_next_page_button")
+            ) {
+                Text(
+                    text = "Trang tiếp (Trang ${chapter.episodeNumber + 1} nối cốt truyện)",
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                    contentDescription = null,
+                    tint = VoxelAmethyst,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+private fun decodeSampledBitmap(path: String?, maxDimension: Int): Bitmap? {
+    if (path.isNullOrBlank()) return null
+    val file = File(path)
+    if (!file.exists()) return null
+    return try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        val width = bounds.outWidth
+        val height = bounds.outHeight
+        if (width <= 0 || height <= 0) return null
+        var sampleSize = 1
+        while (width / sampleSize > maxDimension || height / sampleSize > maxDimension) {
+            sampleSize *= 2
+        }
+        BitmapFactory.decodeFile(
+            path,
+            BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        )
+    } catch (_: Exception) {
+        null
     }
 }

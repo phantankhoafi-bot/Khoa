@@ -1,6 +1,7 @@
 package com.example.viewmodel
 
 import android.graphics.Bitmap
+import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -9,6 +10,11 @@ import com.example.data.ComicStoryService
 import com.example.data.DeepArticleAnalyzerService
 import com.example.data.FirestoreRepository
 import com.example.data.GeminiTutorService
+import com.example.data.LocalComicStore
+import com.example.data.LocalSrsSnapshot
+import com.example.data.LocalSrsStore
+import com.example.data.currentLocalDateKey
+import com.example.data.currentLocalDayStartMs
 import com.example.data.splitFinnishSentences
 import com.example.model.ArticleAnalysisProgress
 import com.example.model.CefrLevel
@@ -16,18 +22,24 @@ import com.example.model.ChatMessage
 import com.example.model.ComicChapter
 import com.example.model.ComicStyle
 import com.example.model.DEFAULT_TEST_SENTENCE
+import com.example.model.DailySrsSummary
 import com.example.model.DataUiState
 import com.example.model.DeepWordAnalysis
+import com.example.model.FlashcardAiInsight
 import com.example.model.GeminiModelOption
 import com.example.model.SavedWord
 import com.example.model.SentenceAnalysisSlot
 import com.example.model.SentenceAnalysisStatus
-import com.example.model.SmartDailyPlan
+import com.example.model.SrsRating
+import com.example.model.SrsScheduler
 import com.example.model.UserProfile
+import com.example.model.WeaknessOverview
+import com.example.util.FriendlyErrorMapper
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.content
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
@@ -41,12 +53,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import java.util.UUID
 
 private const val TAG = "SuomiProVM"
@@ -58,6 +72,8 @@ class SuomiVietViewModel(
     private val geminiService: GeminiTutorService,
     private val deepArticleAnalyzer: DeepArticleAnalyzerService,
     private val comicStoryService: ComicStoryService,
+    private val localSrsStore: LocalSrsStore,
+    private val localComicStore: LocalComicStore,
     private val currentUserId: String,
     private val userDisplayName: String
 ) : ViewModel() {
@@ -72,7 +88,7 @@ class SuomiVietViewModel(
                 if (firestoreError == null && error is CancellationException) throw error
                 val rootError = firestoreError ?: error
                 Log.w(TAG, "Error observing user profile", rootError)
-                emit(DataUiState.Error(rootError.message ?: "Không thể tải hồ sơ học tập."))
+                emit(DataUiState.Error(FriendlyErrorMapper.toVietnameseMessage(rootError, "Không thể tải hồ sơ học tập.")))
             }
             .stateIn(
                 scope = viewModelScope,
@@ -103,7 +119,7 @@ class SuomiVietViewModel(
                 if (firestoreError == null && error is CancellationException) throw error
                 val rootError = firestoreError ?: error
                 Log.w(TAG, "Error observing saved words", rootError)
-                emit(DataUiState.Error(rootError.message ?: "Không thể tải kho từ vựng."))
+                emit(DataUiState.Error(FriendlyErrorMapper.toVietnameseMessage(rootError, "Không thể tải kho từ vựng.")))
             }
             .stateIn(
                 scope = viewModelScope,
@@ -146,15 +162,47 @@ class SuomiVietViewModel(
 
     private var batchAnalysisJob: Job? = null
 
-    // --- Smart AI Daily Flashcard Scheduler ---
-    private val _smartDailyPlan = MutableStateFlow<SmartDailyPlan?>(null)
-    val smartDailyPlan: StateFlow<SmartDailyPlan?> = _smartDailyPlan.asStateFlow()
+    // --- Deterministic Local SRS State (4-button Flashcard engine) ---
+    private val _srsSnapshot = MutableStateFlow(LocalSrsSnapshot())
+    val srsSnapshot: StateFlow<LocalSrsSnapshot> = _srsSnapshot.asStateFlow()
 
-    private val _isBuildingSmartPlan = MutableStateFlow(false)
-    val isBuildingSmartPlan: StateFlow<Boolean> = _isBuildingSmartPlan.asStateFlow()
+    val dailySrsSummary: StateFlow<DailySrsSummary> = combine(wordsState, _srsSnapshot) { wState, srs ->
+        val words = (wState as? DataUiState.Success)?.data.orEmpty()
+        val todayKey = currentLocalDateKey()
+        val effectiveNewIds = if (srs.todayDateKey == todayKey) srs.newStudiedTodayIds else emptySet()
+        SrsScheduler.buildDailyQueue(
+            words = words,
+            records = srs.records,
+            newStudiedTodayIds = effectiveNewIds,
+            todayStartMs = currentLocalDayStartMs()
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+        initialValue = DailySrsSummary()
+    )
 
-    // --- Continuous AI Manga Studio (from new Anki words) ---
-    private val _selectedComicStyle = MutableStateFlow(ComicStyle.DORAEMON)
+    // --- Flashcard AI Helper (Examples + Weakness Tips ONLY) ---
+    private val _flashcardInsights = MutableStateFlow<Map<String, FlashcardAiInsight>>(emptyMap())
+    val flashcardInsights: StateFlow<Map<String, FlashcardAiInsight>> = _flashcardInsights.asStateFlow()
+
+    private val _loadingInsightWordId = MutableStateFlow<String?>(null)
+    val loadingInsightWordId: StateFlow<String?> = _loadingInsightWordId.asStateFlow()
+
+    private val _insightError = MutableStateFlow<String?>(null)
+    val insightError: StateFlow<String?> = _insightError.asStateFlow()
+
+    private val _weaknessOverview = MutableStateFlow<WeaknessOverview?>(null)
+    val weaknessOverview: StateFlow<WeaknessOverview?> = _weaknessOverview.asStateFlow()
+
+    private val _isLoadingWeakness = MutableStateFlow(false)
+    val isLoadingWeakness: StateFlow<Boolean> = _isLoadingWeakness.asStateFlow()
+
+    private val _weaknessError = MutableStateFlow<String?>(null)
+    val weaknessError: StateFlow<String?> = _weaknessError.asStateFlow()
+
+    // --- Continuous Comic Studio (Prompt-only + User Image Upload + Local Persistence) ---
+    private val _selectedComicStyle = MutableStateFlow(ComicStyle.MEO_U_RETRO)
     val selectedComicStyle: StateFlow<ComicStyle> = _selectedComicStyle.asStateFlow()
 
     private val _comicChapters = MutableStateFlow<List<ComicChapter>>(emptyList())
@@ -176,10 +224,20 @@ class SuomiVietViewModel(
 
     private val _chatError = MutableStateFlow<String?>(null)
     val chatError: StateFlow<String?> = _chatError.asStateFlow()
+    private var lastChatRequest: Pair<String, Bitmap?>? = null
 
     // --- Snackbar Events ---
     private val _snackbarMessage = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarMessage: SharedFlow<String> = _snackbarMessage.asSharedFlow()
+
+    init {
+        viewModelScope.launch {
+            val loadedSrs = withContext(Dispatchers.IO) { localSrsStore.load() }
+            val loadedComics = withContext(Dispatchers.IO) { localComicStore.loadChapters() }
+            _srsSnapshot.value = loadedSrs
+            _comicChapters.value = loadedComics
+        }
+    }
 
     private fun awardXp(points: Int) {
         _sessionXp.update { it + points }
@@ -245,8 +303,10 @@ class SuomiVietViewModel(
                     "Đã quét xong ${fetched.title.ifBlank { "bài báo" }} ($count câu). Bấm Mổ xẻ để chạy đồng loạt!"
                 )
             }.onFailure { err ->
-                _urlFetchError.value = err.message
-                    ?: "Không tải được bài từ link này. Vui lòng copy và dán nội dung bài báo vào ô bên dưới."
+                _urlFetchError.value = FriendlyErrorMapper.toVietnameseMessage(
+                    err,
+                    "Không tải được bài từ link này. Hãy dán nội dung vào ô bên dưới hoặc bấm Thử lại."
+                )
             }
         }
     }
@@ -291,7 +351,7 @@ class SuomiVietViewModel(
                     currentStageVi = "Đang mổ xẻ lại câu ${index + 1}..."
                 )
             }
-            analyzeSingleSlotInternal(index, current.size)
+            analyzeSingleSlotInternal(index)
             val doneCount = _sentenceSlots.value.count {
                 it.status == SentenceAnalysisStatus.DONE || it.status == SentenceAnalysisStatus.ERROR
             }
@@ -332,7 +392,7 @@ class SuomiVietViewModel(
             indices.map { idx ->
                 async {
                     semaphore.withPermit {
-                        analyzeSingleSlotInternal(idx, total)
+                        analyzeSingleSlotInternal(idx)
                         val doneCount = _sentenceSlots.value.count {
                             it.status == SentenceAnalysisStatus.DONE || it.status == SentenceAnalysisStatus.ERROR
                         }
@@ -355,14 +415,14 @@ class SuomiVietViewModel(
                 currentStageVi = if (failedCount == 0) {
                     "💎 Hoàn tất đồng loạt cả $successCount câu! (+${successCount * 15} XP)"
                 } else {
-                    "Xong $successCount/$total câu · $failedCount câu lỗi (bấm Thử lại)."
+                    "Xong $successCount/$total câu · $failedCount câu tạm lỗi (bấm Thử lại)."
                 },
                 isRunning = false
             )
         }
     }
 
-    private suspend fun analyzeSingleSlotInternal(index: Int, total: Int) {
+    private suspend fun analyzeSingleSlotInternal(index: Int) {
         val slot = _sentenceSlots.value.getOrNull(index) ?: return
         updateSlot(index) {
             it.copy(status = SentenceAnalysisStatus.ANALYZING_PASS_1, errorMessage = null)
@@ -396,7 +456,7 @@ class SuomiVietViewModel(
             updateSlot(index) {
                 it.copy(
                     status = SentenceAnalysisStatus.ERROR,
-                    errorMessage = "Quá thời gian chờ câu ${index + 1}. Bấm Thử lại nhé."
+                    errorMessage = "Phản hồi câu ${index + 1} quá lâu. Bấm Thử lại nhé."
                 )
             }
         } catch (e: CancellationException) {
@@ -409,7 +469,10 @@ class SuomiVietViewModel(
             updateSlot(index) {
                 it.copy(
                     status = SentenceAnalysisStatus.ERROR,
-                    errorMessage = e.localizedMessage ?: "Lỗi phân tích câu ${index + 1}."
+                    errorMessage = FriendlyErrorMapper.toVietnameseMessage(
+                        e,
+                        "Không phân tích được câu ${index + 1}. Hãy bấm Thử lại."
+                    )
                 )
             }
         }
@@ -421,36 +484,119 @@ class SuomiVietViewModel(
         }
     }
 
-    // --- Smart AI Daily Flashcard Ordering ---
-    fun refreshSmartDailyPlan() {
-        val words = (wordsState.value as? DataUiState.Success)?.data.orEmpty()
-        if (words.isEmpty()) {
-            _snackbarMessage.tryEmit("Chưa có từ nào trong Rương từ để AI xếp lịch.")
-            return
-        }
-        if (_isBuildingSmartPlan.value) return
+    // --- Deterministic 4-Button SRS Flashcard Rating (Stored Locally + Synced to Cloud) ---
+    fun rateFlashcard(word: SavedWord, rating: SrsRating) {
+        val currentSnap = _srsSnapshot.value
+        val todayKey = currentLocalDateKey()
+        val existingRecord = currentSnap.records[word.id]
+        val wasNewWord = existingRecord == null || existingRecord.totalReviews == 0
+
+        val updatedRecord = SrsScheduler.applyRating(
+            wordId = word.id,
+            existing = existingRecord,
+            rating = rating
+        )
+
+        val baseNewIds = if (currentSnap.todayDateKey == todayKey) currentSnap.newStudiedTodayIds else emptySet()
+        val baseReviewed = if (currentSnap.todayDateKey == todayKey) currentSnap.reviewedTodayCount else 0
+        val updatedNewIds = if (wasNewWord) baseNewIds + word.id else baseNewIds
+
+        val nextSnapshot = LocalSrsSnapshot(
+            records = currentSnap.records + (word.id to updatedRecord),
+            todayDateKey = todayKey,
+            newStudiedTodayIds = updatedNewIds,
+            reviewedTodayCount = baseReviewed + 1
+        )
+        _srsSnapshot.value = nextSnapshot
+        awardXp(10)
 
         viewModelScope.launch {
-            _isBuildingSmartPlan.value = true
-            try {
-                val plan = comicStoryService.buildSmartDailyFlashcardPlan(
-                    words = words,
-                    level = activeLevel.value
-                )
-                _smartDailyPlan.value = plan
-                _snackbarMessage.tryEmit("🧠 AI đã sắp xếp ${plan.items.size} thẻ ôn tập hôm nay theo độ khó!")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Smart daily flashcard plan failed", e)
-                _snackbarMessage.tryEmit(e.localizedMessage ?: "Không thể xếp lịch AI lúc này.")
-            } finally {
-                _isBuildingSmartPlan.value = false
+            withContext(Dispatchers.IO) {
+                localSrsStore.save(nextSnapshot)
+            }
+            val result = firestoreRepository.recordFlashcardReview(
+                userId = currentUserId,
+                wordId = word.id,
+                newMasteryLevel = rating.targetMasteryLevel,
+                newReviewCount = word.reviewCount + 1L
+            )
+            result.onFailure { err ->
+                Log.w(TAG, "Cloud sync for flashcard review failed (local SRS saved)", err)
             }
         }
     }
 
-    // --- Continuous AI Manga Page Generator ---
+    // --- AI Helper for Flashcards: Examples & Weakness Tip ONLY ---
+    fun requestFlashcardAiHelp(word: SavedWord) {
+        if (_loadingInsightWordId.value == word.id) return
+        val allWords = (wordsState.value as? DataUiState.Success)?.data.orEmpty()
+        val records = _srsSnapshot.value.records
+        val weakWords = allWords.filter { (records[it.id]?.lapseCount ?: 0) > 0 }
+            .sortedByDescending { records[it.id]?.lapseCount ?: 0 }
+
+        viewModelScope.launch {
+            _loadingInsightWordId.value = word.id
+            _insightError.value = null
+            try {
+                val insight = comicStoryService.generateFlashcardExamplesAndTip(
+                    word = word,
+                    frequentlyForgottenWords = weakWords,
+                    level = activeLevel.value
+                )
+                _flashcardInsights.update { it + (word.id to insight) }
+                awardXp(5)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Flashcard AI example/tip failed", e)
+                _insightError.value = FriendlyErrorMapper.toVietnameseMessage(
+                    e,
+                    "Không tạo được ví dụ AI lúc này. Bấm Thử lại nhé."
+                )
+            } finally {
+                _loadingInsightWordId.value = null
+            }
+        }
+    }
+
+    fun requestWeaknessOverview() {
+        if (_isLoadingWeakness.value) return
+        val allWords = (wordsState.value as? DataUiState.Success)?.data.orEmpty()
+        val records = _srsSnapshot.value.records
+        val weakWords = allWords.filter {
+            val rec = records[it.id]
+            (rec?.lapseCount ?: 0) > 0 || rec?.lastRating == SrsRating.FORGOT || rec?.lastRating == SrsRating.HARD
+        }.ifEmpty { allWords.take(8) }
+
+        if (weakWords.isEmpty()) {
+            _weaknessError.value = "Chưa có dữ liệu từ hay quên. Hãy ôn vài thẻ trước nhé."
+            return
+        }
+
+        viewModelScope.launch {
+            _isLoadingWeakness.value = true
+            _weaknessError.value = null
+            try {
+                val overview = comicStoryService.analyzeWeaknessOverview(
+                    weakWords = weakWords,
+                    level = activeLevel.value
+                )
+                _weaknessOverview.value = overview
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Weakness overview AI failed", e)
+                _weaknessError.value = FriendlyErrorMapper.toVietnameseMessage(
+                    e,
+                    "Chưa phân tích được điểm yếu lúc này. Bấm Thử lại nhé."
+                )
+            } finally {
+                _isLoadingWeakness.value = false
+            }
+        }
+    }
+
+    // --- Continuous Comic Script + English Prompt Generator (NO image generation API call!) ---
     fun generateNextComicChapter(selectedWordIds: Set<String>, customWordsRaw: String = "") {
         if (_isGeneratingComicScript.value) return
         val savedWords = (wordsState.value as? DataUiState.Success)?.data.orEmpty()
@@ -476,7 +622,7 @@ class SuomiVietViewModel(
 
         val targetWords = (customWords + pickedFromSaved).distinctBy { it.finnish.lowercase() }.take(10)
         if (targetWords.isEmpty()) {
-            _comicError.value = "Hãy lưu ít nhất 1 từ mới vào Rương từ hoặc nhập vài từ tiếng Phần Lan phía trên để AI vẽ truyện tranh!"
+            _comicError.value = "Hãy chọn từ trong Rương từ hoặc nhập vài từ tiếng Phần Lan rồi thử lại."
             return
         }
 
@@ -488,7 +634,6 @@ class SuomiVietViewModel(
             _isGeneratingComicScript.value = true
             _comicError.value = null
             try {
-                // Step 1: Generate continuous 4-panel script weaving all selected words
                 val chapter = comicStoryService.generateComicScript(
                     words = targetWords,
                     style = style,
@@ -496,74 +641,45 @@ class SuomiVietViewModel(
                     episodeNumber = nextEpisode,
                     previousRecap = previousRecap
                 )
-                _comicChapters.update { it + chapter }
-                _isGeneratingComicScript.value = false
+                val updatedList = _comicChapters.value + chapter
+                _comicChapters.value = updatedList
+                withContext(Dispatchers.IO) {
+                    localComicStore.saveChapters(updatedList)
+                }
                 awardXp(30)
-                _snackbarMessage.tryEmit("🎨 Đã viết xong kịch bản Trang $nextEpisode! AI đang vẽ trang truyện...")
-
-                // Step 2: Generate real 4-panel manga artwork via Nano Banana 2.1
-                generateArtworkForChapter(chapter)
-            } catch (e: TimeoutCancellationException) {
-                _isGeneratingComicScript.value = false
-                _comicError.value = "Quá thời gian viết kịch bản truyện. Bạn bấm tạo lại nhé!"
+                _snackbarMessage.tryEmit("🎨 Đã tạo Trang $nextEpisode + Prompt vẽ ảnh 2×2! Bấm Copy prompt để vẽ nhé.")
             } catch (e: CancellationException) {
-                _isGeneratingComicScript.value = false
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Comic script generation failed", e)
+                _comicError.value = FriendlyErrorMapper.toVietnameseMessage(
+                    e,
+                    "Không tạo được trang truyện lúc này. Hãy bấm Thử lại."
+                )
+            } finally {
                 _isGeneratingComicScript.value = false
-                _comicError.value = e.localizedMessage ?: "Không thể tạo trang truyện lúc này."
             }
         }
     }
 
-    fun retryComicArtwork(chapterId: String) {
-        val chapter = _comicChapters.value.firstOrNull { it.id == chapterId } ?: return
+    fun attachComicPageImage(chapterId: String, uri: Uri) {
         viewModelScope.launch {
-            _comicChapters.update { list ->
-                list.map { if (it.id == chapterId) it.copy(isGeneratingImage = true, imageError = null) else it }
+            val savedPath = withContext(Dispatchers.IO) {
+                localComicStore.copyPickedImageForChapter(chapterId, uri)
             }
-            generateArtworkForChapter(chapter)
-        }
-    }
-
-    private suspend fun generateArtworkForChapter(chapter: ComicChapter) {
-        try {
-            val bitmap = comicStoryService.generateComicPageArtwork(chapter)
-            _comicChapters.update { list ->
-                list.map {
-                    if (it.id == chapter.id) {
-                        it.copy(artworkBitmap = bitmap, isGeneratingImage = false, imageError = null)
-                    } else it
-                }
+            if (savedPath == null) {
+                _snackbarMessage.tryEmit("Không đọc được ảnh vừa chọn. Vui lòng thử lại.")
+                return@launch
             }
-            awardXp(20)
-        } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Comic artwork timed out", e)
-            _comicChapters.update { list ->
-                list.map {
-                    if (it.id == chapter.id) {
-                        it.copy(
-                            isGeneratingImage = false,
-                            imageError = "Vẽ tranh quá 60 giây. Bấm Vẽ lại tranh để thử tiếp (lời thoại đã sẵn sàng bên dưới!)."
-                        )
-                    } else it
-                }
+            val updated = _comicChapters.value.map { ch ->
+                if (ch.id == chapterId) ch.copy(attachedImagePath = savedPath) else ch
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "Comic artwork generation failed", e)
-            _comicChapters.update { list ->
-                list.map {
-                    if (it.id == chapter.id) {
-                        it.copy(
-                            isGeneratingImage = false,
-                            imageError = e.localizedMessage ?: "Không thể vẽ ảnh trang truyện lúc này."
-                        )
-                    } else it
-                }
+            _comicChapters.value = updated
+            withContext(Dispatchers.IO) {
+                localComicStore.saveChapters(updated)
             }
+            awardXp(15)
+            _snackbarMessage.tryEmit("🖼️ Đã gắn ảnh vào trang truyện thành công!")
         }
     }
 
@@ -583,7 +699,7 @@ class SuomiVietViewModel(
                 }
                 _snackbarMessage.tryEmit("Đã chuyển trình độ sang ${level.code} (${level.titleVi}).")
             }.onFailure { err ->
-                _snackbarMessage.tryEmit(err.localizedMessage ?: "Không thể lưu trình độ.")
+                _snackbarMessage.tryEmit(FriendlyErrorMapper.toVietnameseMessage(err, "Không thể lưu trình độ."))
             }
         }
     }
@@ -628,6 +744,8 @@ class SuomiVietViewModel(
         )
     }
 
+    private val inFlightSaveKeys = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+
     fun saveWord(
         finnish: String,
         vietnamese: String,
@@ -637,22 +755,35 @@ class SuomiVietViewModel(
         exampleSentence: String = "",
         notes: String = ""
     ) {
+        val normKey = finnish.trim().lowercase()
+        if (normKey.isEmpty()) return
+        val existingWords = (wordsState.value as? DataUiState.Success<List<SavedWord>>)?.data.orEmpty()
+        if (existingWords.any { it.finnish.trim().equals(normKey, ignoreCase = true) }) {
+            _snackbarMessage.tryEmit("\"$finnish\" đã có sẵn trong kho từ vựng.")
+            return
+        }
+        if (!inFlightSaveKeys.add(normKey)) return
+
         viewModelScope.launch {
-            val result = firestoreRepository.addWord(
-                userId = currentUserId,
-                finnish = finnish,
-                vietnamese = vietnamese,
-                wordType = wordType,
-                keyForms = keyForms,
-                spokenForm = spokenForm,
-                exampleSentence = exampleSentence,
-                notes = notes
-            )
-            result.onSuccess {
-                awardXp(10)
-                _snackbarMessage.tryEmit("💎 Đã cất \"$finnish\" vào Rương từ (+10 XP)!")
-            }.onFailure { err ->
-                _snackbarMessage.tryEmit(err.localizedMessage ?: "Không thể lưu từ vựng.")
+            try {
+                val result = firestoreRepository.addWord(
+                    userId = currentUserId,
+                    finnish = finnish,
+                    vietnamese = vietnamese,
+                    wordType = wordType,
+                    keyForms = keyForms,
+                    spokenForm = spokenForm,
+                    exampleSentence = exampleSentence,
+                    notes = notes
+                )
+                result.onSuccess {
+                    awardXp(10)
+                    _snackbarMessage.tryEmit("Đã lưu \"$finnish\" vào kho từ vựng (+10 XP)!")
+                }.onFailure { err ->
+                    _snackbarMessage.tryEmit(FriendlyErrorMapper.toVietnameseMessage(err, "Không thể lưu từ vựng."))
+                }
+            } finally {
+                inFlightSaveKeys.remove(normKey)
             }
         }
     }
@@ -682,23 +813,7 @@ class SuomiVietViewModel(
             result.onSuccess {
                 _snackbarMessage.tryEmit("Đã cập nhật \"$finnish\".")
             }.onFailure { err ->
-                _snackbarMessage.tryEmit(err.localizedMessage ?: "Không thể cập nhật từ.")
-            }
-        }
-    }
-
-    fun recordFlashcardReview(word: SavedWord, newMasteryLevel: Long) {
-        viewModelScope.launch {
-            val result = firestoreRepository.recordFlashcardReview(
-                userId = currentUserId,
-                wordId = word.id,
-                newMasteryLevel = newMasteryLevel,
-                newReviewCount = word.reviewCount + 1L
-            )
-            result.onSuccess {
-                awardXp(10)
-            }.onFailure { err ->
-                _snackbarMessage.tryEmit(err.localizedMessage ?: "Không thể lưu tiến độ ôn tập.")
+                _snackbarMessage.tryEmit(FriendlyErrorMapper.toVietnameseMessage(err, "Không thể cập nhật từ."))
             }
         }
     }
@@ -709,15 +824,21 @@ class SuomiVietViewModel(
             result.onSuccess {
                 _snackbarMessage.tryEmit("Đã xoá \"${word.finnish}\".")
             }.onFailure { err ->
-                _snackbarMessage.tryEmit(err.localizedMessage ?: "Không thể xoá từ.")
+                _snackbarMessage.tryEmit(FriendlyErrorMapper.toVietnameseMessage(err, "Không thể xoá từ."))
             }
         }
+    }
+
+    fun retryLastChatMessage() {
+        val last = lastChatRequest ?: return
+        sendChatMessage(last.first, last.second)
     }
 
     fun sendChatMessage(text: String, image: Bitmap?) {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && image == null) return
         if (_chatSending.value) return
+        lastChatRequest = trimmed to image
 
         val userBubble = ChatMessage(
             id = UUID.randomUUID().toString(),
@@ -756,16 +877,15 @@ class SuomiVietViewModel(
                     if (msg.id == replyId) msg.copy(text = replyText, streaming = false) else msg
                 }
                 awardXp(10)
-            } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "Chat timed out", e)
-                _chatMessages.value = _chatMessages.value.filterNot { it.id == replyId }
-                _chatError.value = "Phản hồi quá thời gian chờ. Vui lòng thử lại."
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Chat failed", e)
                 _chatMessages.value = _chatMessages.value.filterNot { it.id == replyId }
-                _chatError.value = e.localizedMessage ?: "Không thể gửi tin nhắn lúc này."
+                _chatError.value = FriendlyErrorMapper.toVietnameseMessage(
+                    e,
+                    "AI Coach tạm không phản hồi. Bấm Thử lại nhé."
+                )
             } finally {
                 _chatSending.value = false
             }
@@ -774,6 +894,7 @@ class SuomiVietViewModel(
 
     fun resetChat() {
         chatHistory.clear()
+        lastChatRequest = null
         _chatError.value = null
         _chatMessages.value = listOf(welcomeMessageFor(activeLevel.value))
     }

@@ -273,4 +273,29 @@ class FirestoreRepository(
             Result.failure(e)
         }
     }
+
+    /**
+     * Permanently deletes all user-owned Firestore data: all saved words in batches + the user profile doc.
+     */
+    suspend fun deleteAllUserData(userId: String): Result<Unit> {
+        val rootPath = "users/$userId"
+        return try {
+            val uid = requireMatchingUserId(userId)
+            val wordsCol = db.collection("users").document(uid).collection("words")
+            while (true) {
+                val snapshot = wordsCol.limit(400).get().await()
+                if (snapshot.isEmpty) break
+                val batch = db.batch()
+                snapshot.documents.forEach { doc -> batch.delete(doc.reference) }
+                batch.commit().await()
+            }
+            db.collection("users").document(uid).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, rootPath)
+            Result.failure(e)
+        }
+    }
 }

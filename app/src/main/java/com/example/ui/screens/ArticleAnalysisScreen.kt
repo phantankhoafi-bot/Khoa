@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -74,8 +75,6 @@ import com.example.ui.theme.SuomiTealBright
 import com.example.ui.theme.SuomiVioletAi
 import com.example.util.FinnishTtsManager
 
-private enum class ReadingSubTab { ARTICLE_ANALYSIS, READING_TEST }
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ArticleAnalysisScreen(
@@ -103,6 +102,7 @@ fun ArticleAnalysisScreen(
     onSaveWord: (DeepWordAnalysis, String, String) -> Unit,
     onOpenFormula: (GrammarFormula) -> Unit,
     onOpenModelPicker: () -> Unit,
+    onOpenReadingPractice: () -> Unit,
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -111,7 +111,6 @@ fun ArticleAnalysisScreen(
         onDispose { ttsManager.shutdown() }
     }
 
-    var subTab by remember { mutableStateOf(ReadingSubTab.ARTICLE_ANALYSIS) }
     var showPastePanel by remember { mutableStateOf(true) }
 
     Box(
@@ -125,17 +124,17 @@ fun ArticleAnalysisScreen(
             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // --- Minecraft Voxel Nordic Hero World Banner ---
+            // --- Nordic Aurora Hero Banner ---
             item {
                 VoxelWorldHeroBanner(
                     levelCode = levelCode,
                     totalWords = totalWordsCount,
                     sessionXp = sessionXp,
-                    subtitle = "⛏️ Mổ xẻ báo Phần Lan · Nhận XP & Lưu Rương Từ"
+                    subtitle = "Mổ xẻ bài đọc Phần Lan · Nhận XP & Lưu từ vựng"
                 )
             }
 
-            // --- Sub-tabs ---
+            // --- Quick Mode Bar: Article Analysis (active) | Jump to Reading Comprehension ---
             item {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -150,49 +149,23 @@ fun ArticleAnalysisScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         SubTabButton(
-                            label = "📰 Đọc báo & Mổ xẻ",
-                            selected = subTab == ReadingSubTab.ARTICLE_ANALYSIS,
-                            onClick = { subTab = ReadingSubTab.ARTICLE_ANALYSIS },
+                            label = "Phân tích bài đọc",
+                            selected = true,
+                            onClick = {},
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("subtab_article_analysis")
                         )
                         SubTabButton(
-                            label = "📖 Kiểm tra Đọc hiểu",
-                            selected = subTab == ReadingSubTab.READING_TEST,
-                            onClick = { subTab = ReadingSubTab.READING_TEST },
+                            label = "Luyện Đọc hiểu →",
+                            selected = false,
+                            onClick = onOpenReadingPractice,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("subtab_reading_test")
                         )
                     }
                 }
-            }
-
-            if (subTab == ReadingSubTab.READING_TEST) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, SuomiBorder),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(18.dp)) {
-                            Text(
-                                text = "📖 Kiểm tra Đọc hiểu (YKI B1)",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = SuomiTealBright
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Bước 1 đang tập trung hoàn thiện khung ứng dụng SUOMI PRO và tính năng Đọc báo & Mổ xẻ 2 lớp AI. Bạn hãy test kỹ phần Mổ xẻ bài báo trước, rồi nhắn \"tiếp\" để mình xây tiếp Kiểm tra Đọc hiểu và các tab còn lại nhé!",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-                return@LazyColumn
             }
 
             // --- Paste & URL Fetch Voxel Card ---
@@ -254,7 +227,7 @@ fun ArticleAnalysisScreen(
                                             )
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text(
-                                                text = "Quét tự động từ Link bài báo (Yle, Selkouutiset, Iltalehti, IS...)",
+                                                text = "Tải đoạn văn từ link công khai để tự học cá nhân (không lưu hay phát tán lại báo chí có bản quyền)",
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = SuomiCyanPrimary
                                             )
@@ -309,14 +282,29 @@ fun ArticleAnalysisScreen(
                                             Spacer(modifier = Modifier.height(8.dp))
                                             Surface(
                                                 shape = RoundedCornerShape(10.dp),
-                                                color = MaterialTheme.colorScheme.errorContainer
+                                                color = MaterialTheme.colorScheme.errorContainer,
+                                                modifier = Modifier.fillMaxWidth()
                                             ) {
-                                                Text(
-                                                    text = urlFetchError,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                                    modifier = Modifier.padding(10.dp)
-                                                )
+                                                Row(
+                                                    modifier = Modifier.padding(10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Text(
+                                                        text = urlFetchError,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Button(
+                                                        onClick = onFetchUrl,
+                                                        colors = ButtonDefaults.buttonColors(containerColor = SuomiVioletAi),
+                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                                    ) {
+                                                        Text("Thử lại", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -572,9 +560,12 @@ private fun SubTabButton(
         onClick = onClick,
         shape = RoundedCornerShape(10.dp),
         color = if (selected) SuomiCyanPrimary else Color.Transparent,
-        modifier = modifier.height(48.dp)
+        modifier = modifier.heightIn(min = 48.dp)
     ) {
-        Box(contentAlignment = Alignment.Center) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
+        ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelLarge,

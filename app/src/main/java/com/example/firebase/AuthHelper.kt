@@ -10,6 +10,7 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
+import com.example.util.FriendlyErrorMapper
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -131,7 +132,12 @@ fun onGoogleSignInClicked(
             throw e
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Đăng nhập thất bại. Vui lòng thử lại.")
+            onAuthError(
+                FriendlyErrorMapper.toVietnameseMessage(
+                    e,
+                    "Đăng nhập Google chưa thành công. Kiểm tra mạng rồi thử lại."
+                )
+            )
         }
     }
 }

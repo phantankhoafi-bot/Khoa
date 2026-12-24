@@ -69,6 +69,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -100,18 +101,39 @@ import com.example.data.DeepArticleAnalyzerService
 import com.example.data.FirestoreRepository
 import com.example.data.GeminiTutorService
 import com.example.data.GrammarFormula
+import com.example.data.ListenSpeakService
+import com.example.data.LocalComicStore
+import com.example.data.LocalListenSpeakStore
+import com.example.data.LocalPracticeStore
+import com.example.data.LocalSrsStore
+import com.example.data.LocalWriteTranslateStore
+import com.example.data.LocalYouTubeCacheStore
+import com.example.data.PracticeService
+import com.example.data.UserDataDeletionManager
+import com.example.data.WriteTranslateService
+import com.example.data.YouTubeLearningService
 import com.example.firebase.authStateFlow
 import com.example.firebase.getLocalAppCheckDebugToken
 import com.example.firebase.signOutUser
 import com.example.model.CefrLevel
 import com.example.model.DataUiState
 import com.example.model.GeminiModelOption
+import com.example.model.TodayPlanAction
+import com.example.model.TodaySubTab
+import com.example.ui.components.DeleteAllDataConfirmDialog
+import com.example.ui.components.PrivacyPolicyModalSheet
 import com.example.ui.screens.ArticleAnalysisScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.LevelOnboardingScreen
 import com.example.ui.screens.LevelOptionCard
+import com.example.ui.screens.ListenSpeakHubScreen
+import com.example.ui.screens.ListenSpeakScreen
 import com.example.ui.screens.MyWordsScreen
+import com.example.ui.screens.PracticeScreen
+import com.example.ui.screens.TodayScreen
+import com.example.ui.screens.WriteTranslateScreen
+import com.example.ui.screens.YouTubeStudyScreen
 import com.example.ui.theme.SuomiAmber
 import com.example.ui.theme.SuomiAmberContainer
 import com.example.ui.theme.SuomiBgDeep
@@ -119,16 +141,26 @@ import com.example.ui.theme.SuomiBorder
 import com.example.ui.theme.SuomiCyanPrimary
 import com.example.ui.theme.SuomiEmerald
 import com.example.ui.theme.SuomiEmeraldContainer
+import com.example.ui.theme.SuomiRose
 import com.example.ui.theme.SuomiSurfaceCard
 import com.example.ui.theme.SuomiSurfaceElevated
 import com.example.ui.theme.SuomiTealBright
 import com.example.ui.theme.SuomiVioletAi
+import com.example.util.AiUsageQuotaManager
+import com.example.util.FinnishTtsManager
+import com.example.viewmodel.ListenSpeakViewModel
+import com.example.viewmodel.PracticeViewModel
 import com.example.viewmodel.SuomiVietViewModel
+import com.example.viewmodel.TodayViewModel
+import com.example.viewmodel.WriteTranslateViewModel
+import com.example.viewmodel.YouTubeViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class SuomiProTab(
     val label: String,
@@ -172,6 +204,19 @@ private fun AuthenticatedSuomiProShell(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    val ttsManager = remember(context) { FinnishTtsManager(context) }
+    DisposableEffect(ttsManager) {
+        onDispose { ttsManager.shutdown() }
+    }
+
+    val todayViewModel: TodayViewModel = viewModel(key = "today_$currentUserId")
+    val todayUiState by todayViewModel.uiState.collectAsStateWithLifecycle()
+    val aiQuotaStatus by AiUsageQuotaManager.quotaStatus.collectAsStateWithLifecycle()
+
+    LaunchedEffect(currentUserId) {
+        AiUsageQuotaManager.bindUser(context, currentUserId)
+        todayViewModel.bindUser(currentUserId)
+    }
 
     val viewModel: SuomiVietViewModel = viewModel(
         key = currentUserId,
@@ -187,6 +232,8 @@ private fun AuthenticatedSuomiProShell(
                     geminiService = GeminiTutorService(),
                     deepArticleAnalyzer = DeepArticleAnalyzerService(),
                     comicStoryService = ComicStoryService(),
+                    localSrsStore = LocalSrsStore(app.applicationContext, currentUserId),
+                    localComicStore = LocalComicStore(app.applicationContext, currentUserId),
                     currentUserId = currentUserId,
                     userDisplayName = userDisplayName
                 )
@@ -209,24 +256,163 @@ private fun AuthenticatedSuomiProShell(
     val analysisProgress by viewModel.analysisProgress.collectAsStateWithLifecycle()
     val sessionXp by viewModel.sessionXp.collectAsStateWithLifecycle()
 
-    val smartDailyPlan by viewModel.smartDailyPlan.collectAsStateWithLifecycle()
-    val isBuildingSmartPlan by viewModel.isBuildingSmartPlan.collectAsStateWithLifecycle()
+    val srsSnapshot by viewModel.srsSnapshot.collectAsStateWithLifecycle()
+    val dailySrsSummary by viewModel.dailySrsSummary.collectAsStateWithLifecycle()
+    val flashcardInsights by viewModel.flashcardInsights.collectAsStateWithLifecycle()
+    val loadingInsightWordId by viewModel.loadingInsightWordId.collectAsStateWithLifecycle()
+    val insightError by viewModel.insightError.collectAsStateWithLifecycle()
+    val weaknessOverview by viewModel.weaknessOverview.collectAsStateWithLifecycle()
+    val isLoadingWeakness by viewModel.isLoadingWeakness.collectAsStateWithLifecycle()
+    val weaknessError by viewModel.weaknessError.collectAsStateWithLifecycle()
+
     val selectedComicStyle by viewModel.selectedComicStyle.collectAsStateWithLifecycle()
     val comicChapters by viewModel.comicChapters.collectAsStateWithLifecycle()
     val isGeneratingComicScript by viewModel.isGeneratingComicScript.collectAsStateWithLifecycle()
     val comicError by viewModel.comicError.collectAsStateWithLifecycle()
+
+    val youtubeViewModel: YouTubeViewModel = viewModel(
+        key = "yt_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                YouTubeViewModel(
+                    youtubeService = YouTubeLearningService(),
+                    cacheStore = LocalYouTubeCacheStore(app.applicationContext, currentUserId)
+                )
+            }
+        }
+    )
+
+    val ytUrlInput by youtubeViewModel.urlInput.collectAsStateWithLifecycle()
+    val ytActiveVideo by youtubeViewModel.activeVideo.collectAsStateWithLifecycle()
+    val ytCachedVideos by youtubeViewModel.cachedVideosList.collectAsStateWithLifecycle()
+    val ytTranslating by youtubeViewModel.isTranslatingChunk.collectAsStateWithLifecycle()
+    val ytTranslatingChunkIdx by youtubeViewModel.translatingChunkIndex.collectAsStateWithLifecycle()
+    val ytError by youtubeViewModel.ytError.collectAsStateWithLifecycle()
+    val ytWordLookup by youtubeViewModel.wordLookup.collectAsStateWithLifecycle()
+    val ytLookingUpWord by youtubeViewModel.isLookingUpWord.collectAsStateWithLifecycle()
+    val ytWordLookupError by youtubeViewModel.wordLookupError.collectAsStateWithLifecycle()
+
+    val listenSpeakViewModel: ListenSpeakViewModel = viewModel(
+        key = "ls_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                ListenSpeakViewModel(
+                    listenSpeakService = ListenSpeakService(),
+                    localStore = LocalListenSpeakStore(app.applicationContext, currentUserId),
+                    initialLevelCode = activeLevel.code
+                )
+            }
+        }
+    )
+
+    val lsSelectedLevel by listenSpeakViewModel.selectedLevelCode.collectAsStateWithLifecycle()
+    val lsSelectedTopic by listenSpeakViewModel.selectedTopic.collectAsStateWithLifecycle()
+    val lsCustomTopic by listenSpeakViewModel.customTopic.collectAsStateWithLifecycle()
+    val lsLessons by listenSpeakViewModel.lessons.collectAsStateWithLifecycle()
+    val lsActiveLesson by listenSpeakViewModel.activeLesson.collectAsStateWithLifecycle()
+    val lsGenerating by listenSpeakViewModel.isGeneratingLesson.collectAsStateWithLifecycle()
+    val lsLessonError by listenSpeakViewModel.lessonError.collectAsStateWithLifecycle()
+    val lsSelectedAnswers by listenSpeakViewModel.selectedAnswers.collectAsStateWithLifecycle()
+    val lsSpeakingTargetFi by listenSpeakViewModel.speakingTargetFi.collectAsStateWithLifecycle()
+    val lsSpeakingTargetVi by listenSpeakViewModel.speakingTargetVi.collectAsStateWithLifecycle()
+    val lsLastRecordedFile by listenSpeakViewModel.lastRecordedFile.collectAsStateWithLifecycle()
+    val lsLastRecognizedText by listenSpeakViewModel.lastRecognizedText.collectAsStateWithLifecycle()
+    val lsEvaluatingSpeech by listenSpeakViewModel.isEvaluatingSpeech.collectAsStateWithLifecycle()
+    val lsSpeakingEvaluation by listenSpeakViewModel.speakingEvaluation.collectAsStateWithLifecycle()
+    val lsSpeakingError by listenSpeakViewModel.speakingError.collectAsStateWithLifecycle()
+
+    val writeTranslateViewModel: WriteTranslateViewModel = viewModel(
+        key = "wt_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                WriteTranslateViewModel(
+                    service = WriteTranslateService(),
+                    localStore = LocalWriteTranslateStore(app.applicationContext, currentUserId),
+                    initialLevelCode = activeLevel.code
+                )
+            }
+        }
+    )
+
+    val wtSelectedLevel by writeTranslateViewModel.selectedLevelCode.collectAsStateWithLifecycle()
+    val wtSelectedTopic by writeTranslateViewModel.selectedTopic.collectAsStateWithLifecycle()
+    val wtCustomTopic by writeTranslateViewModel.customTopic.collectAsStateWithLifecycle()
+    val wtSavedDrillSets by writeTranslateViewModel.savedDrillSets.collectAsStateWithLifecycle()
+    val wtActiveDrillSet by writeTranslateViewModel.activeDrillSet.collectAsStateWithLifecycle()
+    val wtGeneratingDrill by writeTranslateViewModel.isGeneratingDrill.collectAsStateWithLifecycle()
+    val wtDrillError by writeTranslateViewModel.drillError.collectAsStateWithLifecycle()
+    val wtBatchGrading by writeTranslateViewModel.isBatchGrading.collectAsStateWithLifecycle()
+    val wtSelectedFormat by writeTranslateViewModel.selectedFormat.collectAsStateWithLifecycle()
+    val wtActivePromptTask by writeTranslateViewModel.activePromptTask.collectAsStateWithLifecycle()
+    val wtGeneratingPrompt by writeTranslateViewModel.isGeneratingPrompt.collectAsStateWithLifecycle()
+    val wtPromptError by writeTranslateViewModel.promptError.collectAsStateWithLifecycle()
+    val wtWritingDraft by writeTranslateViewModel.writingDraft.collectAsStateWithLifecycle()
+    val wtGradingWriting by writeTranslateViewModel.isGradingWriting.collectAsStateWithLifecycle()
+    val wtWritingGrade by writeTranslateViewModel.writingGrade.collectAsStateWithLifecycle()
+    val wtWritingGradeError by writeTranslateViewModel.writingGradeError.collectAsStateWithLifecycle()
+    val wtSavedWritingRecords by writeTranslateViewModel.savedWritingRecords.collectAsStateWithLifecycle()
+    val wtMistakeCounts by writeTranslateViewModel.mistakeCounts.collectAsStateWithLifecycle()
+
+    val practiceViewModel: PracticeViewModel = viewModel(
+        key = "pr_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                PracticeViewModel(
+                    service = PracticeService(),
+                    localStore = LocalPracticeStore(app.applicationContext, currentUserId),
+                    initialLevelCode = activeLevel.code
+                )
+            }
+        }
+    )
+
+    val prSelectedLevel by practiceViewModel.selectedLevelCode.collectAsStateWithLifecycle()
+    val prSelectedCategory by practiceViewModel.selectedCategory.collectAsStateWithLifecycle()
+    val prSelectedMode by practiceViewModel.selectedMode.collectAsStateWithLifecycle()
+    val prSelectedTimer by practiceViewModel.selectedTimer.collectAsStateWithLifecycle()
+    val prActiveDrill by practiceViewModel.activeDrill.collectAsStateWithLifecycle()
+    val prCurrentQuestionIndex by practiceViewModel.currentQuestionIndex.collectAsStateWithLifecycle()
+    val prDrillAnswers by practiceViewModel.drillAnswers.collectAsStateWithLifecycle()
+    val prFillDrafts by practiceViewModel.fillDrafts.collectAsStateWithLifecycle()
+    val prRemainingSeconds by practiceViewModel.remainingSeconds.collectAsStateWithLifecycle()
+    val prIsDrillFinished by practiceViewModel.isDrillFinished.collectAsStateWithLifecycle()
+    val prTimedOut by practiceViewModel.timedOut.collectAsStateWithLifecycle()
+    val prGeneratingDrill by practiceViewModel.isGeneratingDrill.collectAsStateWithLifecycle()
+    val prDrillError by practiceViewModel.drillError.collectAsStateWithLifecycle()
+    val prSelectedReadingTopic by practiceViewModel.selectedReadingTopic.collectAsStateWithLifecycle()
+    val prCustomReadingTopic by practiceViewModel.customReadingTopic.collectAsStateWithLifecycle()
+    val prReadingLessons by practiceViewModel.readingLessons.collectAsStateWithLifecycle()
+    val prActiveReading by practiceViewModel.activeReading.collectAsStateWithLifecycle()
+    val prReadingAnswers by practiceViewModel.readingAnswers.collectAsStateWithLifecycle()
+    val prGeneratingReading by practiceViewModel.isGeneratingReading.collectAsStateWithLifecycle()
+    val prReadingError by practiceViewModel.readingError.collectAsStateWithLifecycle()
+    val prWeaknesses by practiceViewModel.weaknesses.collectAsStateWithLifecycle()
 
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val chatSending by viewModel.chatSending.collectAsStateWithLifecycle()
     val chatError by viewModel.chatError.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
-    // Open directly on Đọc (Đọc báo & Mổ xẻ) in Step 1 so the user can test Article Analysis immediately!
-    var currentTab by rememberSaveable { mutableStateOf(SuomiProTab.READ) }
+    var currentTab by rememberSaveable { mutableStateOf(SuomiProTab.TODAY) }
     var showLevelSheet by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showCoachSheet by remember { mutableStateOf(false) }
+    var showPrivacySheet by remember { mutableStateOf(false) }
+    var showDeleteAllConfirm by remember { mutableStateOf(false) }
+    var isDeletingAllData by remember { mutableStateOf(false) }
     var activeFormulaSheet by remember { mutableStateOf<GrammarFormula?>(null) }
 
     LaunchedEffect(viewModel) {
@@ -263,8 +449,8 @@ private fun AuthenticatedSuomiProShell(
         }
     }
 
-    if (currentTab != SuomiProTab.READ) {
-        BackHandler { currentTab = SuomiProTab.READ }
+    if (currentTab != SuomiProTab.TODAY) {
+        BackHandler { currentTab = SuomiProTab.TODAY }
     }
 
     val savedWordsList = (wordsState as? DataUiState.Success)?.data.orEmpty()
@@ -295,16 +481,45 @@ private fun AuthenticatedSuomiProShell(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "Tiếng Phần Lan · Voxel ${activeLevel.code}",
+                                    text = "Tiếng Phần Lan",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    maxLines = 1
                                 )
                             }
                         }
                     },
                     actions = {
+                        // Streak Pill (🔥)
+                        Surface(
+                            onClick = { currentTab = SuomiProTab.TODAY },
+                            shape = RoundedCornerShape(999.dp),
+                            color = SuomiAmberContainer,
+                            border = BorderStroke(1.dp, SuomiAmber.copy(alpha = 0.6f)),
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("header_streak_pill")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.LocalFireDepartment,
+                                    contentDescription = "Chuỗi ngày học",
+                                    tint = SuomiAmber,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Text(
+                                    text = "${todayUiState.progress.currentStreakDays}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SuomiAmber
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(4.dp))
                         // Level Pill (🎓 B1)
                         Surface(
                             onClick = { showLevelSheet = true },
@@ -363,31 +578,6 @@ private fun AuthenticatedSuomiProShell(
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.width(4.dp))
-                        // Streak Pill (🔥 0d)
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = SuomiAmberContainer,
-                            border = BorderStroke(1.dp, SuomiAmber.copy(alpha = 0.55f))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.LocalFireDepartment,
-                                    contentDescription = null,
-                                    tint = SuomiAmber,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = "${savedWordsList.size}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = SuomiAmber
-                                )
-                            }
-                        }
                         IconButton(
                             onClick = { showSettingsSheet = true },
                             modifier = Modifier.testTag("header_settings_button")
@@ -403,17 +593,20 @@ private fun AuthenticatedSuomiProShell(
                 )
             },
             floatingActionButton = {
-                FloatingActionButton(
-                    onClick = { showCoachSheet = true },
-                    shape = CircleShape,
-                    containerColor = SuomiVioletAi,
-                    contentColor = Color.White,
-                    modifier = Modifier.testTag("floating_ai_coach_fab")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.SmartToy,
-                        contentDescription = "Mở AI Coach"
-                    )
+                // Only show floating AI Coach button on Reading screen; all other screens keep bottom clear & use the top-bar AI pill
+                if (currentTab == SuomiProTab.READ) {
+                    FloatingActionButton(
+                        onClick = { showCoachSheet = true },
+                        shape = CircleShape,
+                        containerColor = SuomiVioletAi,
+                        contentColor = Color.White,
+                        modifier = Modifier.testTag("floating_ai_coach_fab")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SmartToy,
+                            contentDescription = "Mở AI Coach"
+                        )
+                    }
                 }
             },
             bottomBar = {
@@ -490,7 +683,7 @@ private fun AuthenticatedSuomiProShell(
                         SuomiProTab.READ -> ArticleAnalysisScreen(
                             levelCode = activeLevel.code,
                             totalWordsCount = savedWordsList.size,
-                            sessionXp = sessionXp,
+                            sessionXp = todayUiState.progress.totalXp + sessionXp,
                             selectedModel = selectedModel,
                             articleUrl = articleUrl,
                             fetchingUrl = fetchingUrl,
@@ -505,13 +698,20 @@ private fun AuthenticatedSuomiProShell(
                             onTextChange = viewModel::updateArticleText,
                             onLoadSample = viewModel::loadSampleArticle,
                             onClearInput = viewModel::clearArticleInput,
-                            onAnalyzeArticle = viewModel::analyzeArticleSentenceBySentence,
+                            onAnalyzeArticle = {
+                                viewModel.analyzeArticleSentenceBySentence()
+                                todayViewModel.awardXp(10)
+                            },
                             onCancelAnalysis = viewModel::cancelArticleAnalysis,
                             onRetrySentence = viewModel::retrySentence,
                             onRetryAllFailed = viewModel::retryAllFailedSentences,
-                            onSaveWord = viewModel::saveDeepWordToReview,
+                            onSaveWord = { w, sentence, title ->
+                                viewModel.saveDeepWordToReview(w, sentence, title)
+                                todayViewModel.awardXp(5)
+                            },
                             onOpenFormula = { activeFormulaSheet = it },
                             onOpenModelPicker = { showModelSheet = true },
+                            onOpenReadingPractice = { currentTab = SuomiProTab.PRACTICE },
                             onShowMessage = { msg ->
                                 scope.launch { snackbarHostState.showSnackbar(msg) }
                             }
@@ -519,24 +719,36 @@ private fun AuthenticatedSuomiProShell(
 
                         SuomiProTab.REVIEW_ANKI -> MyWordsScreen(
                             wordsState = wordsState,
-                            smartDailyPlan = smartDailyPlan,
-                            isBuildingSmartPlan = isBuildingSmartPlan,
+                            dailySrsSummary = dailySrsSummary,
+                            srsRecords = srsSnapshot.records,
+                            flashcardInsights = flashcardInsights,
+                            loadingInsightWordId = loadingInsightWordId,
+                            insightError = insightError,
+                            weaknessOverview = weaknessOverview,
+                            isLoadingWeakness = isLoadingWeakness,
+                            weaknessError = weaknessError,
                             selectedComicStyle = selectedComicStyle,
                             comicChapters = comicChapters,
                             isGeneratingComicScript = isGeneratingComicScript,
                             comicError = comicError,
-                            onRefreshSmartPlan = viewModel::refreshSmartDailyPlan,
+                            onRateFlashcard = { word, rating ->
+                                viewModel.rateFlashcard(word, rating)
+                                todayViewModel.awardXp(5)
+                            },
+                            onRequestFlashcardAiHelp = viewModel::requestFlashcardAiHelp,
+                            onRequestWeaknessOverview = viewModel::requestWeaknessOverview,
                             onSelectComicStyle = viewModel::setComicStyle,
-                            onGenerateNextComicChapter = viewModel::generateNextComicChapter,
-                            onRetryComicArtwork = viewModel::retryComicArtwork,
+                            onGenerateNextComicChapter = { ids, custom ->
+                                viewModel.generateNextComicChapter(ids, custom)
+                                todayViewModel.awardXp(10)
+                            },
+                            onAttachComicImage = viewModel::attachComicPageImage,
                             onAddWord = { fi, vi, type, forms, spoken, ex, notes ->
                                 viewModel.saveWord(fi, vi, type, forms, spoken, ex, notes)
+                                todayViewModel.awardXp(5)
                             },
                             onUpdateWord = { id, fi, vi, type, forms, spoken, ex, notes ->
                                 viewModel.updateWord(id, fi, vi, type, forms, spoken, ex, notes)
-                            },
-                            onRecordReview = { word, newMastery ->
-                                viewModel.recordFlashcardReview(word, newMastery)
                             },
                             onDeleteWord = { word ->
                                 viewModel.deleteWord(word)
@@ -546,28 +758,224 @@ private fun AuthenticatedSuomiProShell(
                             }
                         )
 
-                        SuomiProTab.TODAY -> StepPlaceholderScreen(
-                            title = "🎯 Hôm nay & 128 Công thức",
-                            description = "Mục tiêu hằng ngày, bảng xếp hạng XP khối Voxel, tiến độ tiếng Phần Lan theo cấp độ và kho công thức ngữ pháp tìm kiếm nhanh.",
-                            onGoToArticleAnalysis = { currentTab = SuomiProTab.READ }
+                        SuomiProTab.TODAY -> TodayScreen(
+                            uiState = todayUiState,
+                            userLevel = activeLevel,
+                            userDisplayName = userDisplayName,
+                            srsSummary = dailySrsSummary,
+                            weaknesses = prWeaknesses,
+                            savedWordCount = savedWordsList.size,
+                            onSelectSubTab = todayViewModel::selectSubTab,
+                            onSelectDailyGoal = todayViewModel::setDailyGoalXp,
+                            onPlanAction = { action ->
+                                when (action) {
+                                    TodayPlanAction.OPEN_SRS_FLASHCARDS -> currentTab = SuomiProTab.REVIEW_ANKI
+                                    TodayPlanAction.OPEN_WEAKNESS_PRACTICE -> currentTab = SuomiProTab.PRACTICE
+                                    TodayPlanAction.OPEN_LISTEN_SPEAK -> currentTab = SuomiProTab.LISTEN_SPEAK
+                                    TodayPlanAction.OPEN_WRITE_TRANSLATE -> currentTab = SuomiProTab.WRITE_TRANSLATE
+                                    TodayPlanAction.OPEN_READ_ANALYZER -> currentTab = SuomiProTab.READ
+                                    TodayPlanAction.OPEN_GRAMMAR_BANK -> todayViewModel.selectSubTab(TodaySubTab.FORMULAS)
+                                }
+                            },
+                            onSearchQueryChange = todayViewModel::updateSearchQuery,
+                            onSelectLevelFilter = todayViewModel::selectLevelFilter,
+                            onSelectCategoryFilter = todayViewModel::selectCategoryFilter,
+                            onClearFilters = todayViewModel::clearFilters,
+                            onToggleFormulaExpanded = todayViewModel::toggleFormulaExpanded,
+                            onToggleFormulaStudied = todayViewModel::toggleFormulaStudied,
+                            onSpeakFinnish = { text ->
+                                if (!ttsManager.speak(text, slow = false)) {
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Thiết bị chưa tải gói giọng đọc tiếng Phần Lan (fi-FI).")
+                                    }
+                                }
+                            }
                         )
 
-                        SuomiProTab.LISTEN_SPEAK -> StepPlaceholderScreen(
-                            title = "🎧 Nghe / Nói tiếng Phần Lan",
-                            description = "Luyện nghe tiếng Phần Lan đời sống, nhận diện giọng nói và chấm phát âm + sửa câu tự nhiên theo trình độ của bạn.",
-                            onGoToArticleAnalysis = { currentTab = SuomiProTab.READ }
+                        SuomiProTab.LISTEN_SPEAK -> ListenSpeakHubScreen(
+                            dialogueContent = {
+                                ListenSpeakScreen(
+                                    selectedLevelCode = lsSelectedLevel,
+                                    selectedTopic = lsSelectedTopic,
+                                    customTopic = lsCustomTopic,
+                                    lessons = lsLessons,
+                                    activeLesson = lsActiveLesson,
+                                    isGeneratingLesson = lsGenerating,
+                                    lessonError = lsLessonError,
+                                    selectedAnswers = lsSelectedAnswers,
+                                    speakingTargetFi = lsSpeakingTargetFi,
+                                    speakingTargetVi = lsSpeakingTargetVi,
+                                    lastRecordedFile = lsLastRecordedFile,
+                                    lastRecognizedText = lsLastRecognizedText,
+                                    isEvaluatingSpeech = lsEvaluatingSpeech,
+                                    speakingEvaluation = lsSpeakingEvaluation,
+                                    speakingError = lsSpeakingError,
+                                    onSelectLevel = listenSpeakViewModel::selectLevel,
+                                    onSelectTopic = listenSpeakViewModel::selectTopic,
+                                    onCustomTopicChange = listenSpeakViewModel::updateCustomTopic,
+                                    onGenerateLesson = listenSpeakViewModel::generateDialogueLesson,
+                                    onSelectLesson = listenSpeakViewModel::selectLesson,
+                                    onDeleteLesson = listenSpeakViewModel::deleteLesson,
+                                    onSelectAnswer = listenSpeakViewModel::selectAnswer,
+                                    onResetQuiz = listenSpeakViewModel::resetQuizAnswers,
+                                    onSetSpeakingTarget = listenSpeakViewModel::setSpeakingTarget,
+                                    onEvaluateAudioFile = listenSpeakViewModel::evaluateAudioFile,
+                                    onLivePartialSpeech = listenSpeakViewModel::updateLiveRecognizedText,
+                                    onEvaluateRecognizedSpeech = listenSpeakViewModel::evaluateRecognizedSpeech,
+                                    onSpeechCaptureError = listenSpeakViewModel::setSpeakingError,
+                                    onRetryEvaluation = listenSpeakViewModel::retryLastEvaluation,
+                                    onShowMessage = { msg ->
+                                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                                    }
+                                )
+                            },
+                            youtubeContent = {
+                                YouTubeStudyScreen(
+                                    urlInput = ytUrlInput,
+                                    activeVideo = ytActiveVideo,
+                                    cachedVideos = ytCachedVideos,
+                                    isTranslatingChunk = ytTranslating,
+                                    translatingChunkIndex = ytTranslatingChunkIdx,
+                                    ytError = ytError,
+                                    wordLookup = ytWordLookup,
+                                    isLookingUpWord = ytLookingUpWord,
+                                    wordLookupError = ytWordLookupError,
+                                    savedFinnishSet = savedFinnishSet,
+                                    onUrlInputChange = youtubeViewModel::updateUrlInput,
+                                    onLoadYouTubeUrl = {
+                                        youtubeViewModel.loadYouTubeUrl(
+                                            onCachedHit = {
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar("⚡ Đã mở phụ đề lưu trên máy (không gọi API).")
+                                                }
+                                            }
+                                        )
+                                    },
+                                    onSelectCachedVideo = youtubeViewModel::selectCachedVideo,
+                                    onDeleteCachedVideo = youtubeViewModel::deleteCachedVideo,
+                                    onUpdateVideoDuration = youtubeViewModel::updateVideoDuration,
+                                    onTranslateChunk = youtubeViewModel::translateChunk,
+                                    onLookupWord = { word, fi, vi ->
+                                        youtubeViewModel.lookupWord(word, fi, vi, activeLevel)
+                                    },
+                                    onRetryLookupWord = { youtubeViewModel.retryLookupWord(activeLevel) },
+                                    onDismissWordLookup = youtubeViewModel::dismissWordLookup,
+                                    onSaveLookupWord = { lookup ->
+                                        viewModel.saveWord(
+                                            finnish = lookup.baseForm,
+                                            vietnamese = lookup.vietnameseMeaning,
+                                            wordType = lookup.wordType,
+                                            keyForms = "${lookup.wordInContext} · ${lookup.grammarForm}",
+                                            exampleSentence = "${lookup.sentenceFi} (${lookup.sentenceVi})",
+                                            notes = lookup.noteVi
+                                        )
+                                    },
+                                    onShowMessage = { msg ->
+                                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                                    }
+                                )
+                            }
                         )
 
-                        SuomiProTab.WRITE_TRANSLATE -> StepPlaceholderScreen(
-                            title = "✍️ Viết / Dịch Việt → Phần Lan",
-                            description = "Luyện viết tin nhắn/đoạn văn hằng ngày, dịch 5 câu Việt → Phần Lan (dễ → khó) và chấm lỗi biến cách chi tiết.",
-                            onGoToArticleAnalysis = { currentTab = SuomiProTab.READ }
+                        SuomiProTab.WRITE_TRANSLATE -> WriteTranslateScreen(
+                            selectedLevelCode = wtSelectedLevel,
+                            selectedTopic = wtSelectedTopic,
+                            customTopic = wtCustomTopic,
+                            savedDrillSets = wtSavedDrillSets,
+                            activeDrillSet = wtActiveDrillSet,
+                            isGeneratingDrill = wtGeneratingDrill,
+                            drillError = wtDrillError,
+                            isBatchGrading = wtBatchGrading,
+                            selectedFormat = wtSelectedFormat,
+                            activePromptTask = wtActivePromptTask,
+                            isGeneratingPrompt = wtGeneratingPrompt,
+                            promptError = wtPromptError,
+                            writingDraft = wtWritingDraft,
+                            isGradingWriting = wtGradingWriting,
+                            writingGrade = wtWritingGrade,
+                            writingGradeError = wtWritingGradeError,
+                            savedWritingRecords = wtSavedWritingRecords,
+                            onSelectLevel = writeTranslateViewModel::selectLevel,
+                            onSelectTopic = writeTranslateViewModel::selectTopic,
+                            onCustomTopicChange = writeTranslateViewModel::updateCustomTopic,
+                            onSelectSavedDrillSet = writeTranslateViewModel::selectSavedDrillSet,
+                            onGenerate5SentenceDrill = writeTranslateViewModel::generate5SentenceDrill,
+                            onUpdateSentenceAnswer = writeTranslateViewModel::updateSentenceAnswer,
+                            onGradeSingleSentence = writeTranslateViewModel::gradeSingleSentence,
+                            onGradeAllFilledSentences = writeTranslateViewModel::gradeAllFilledSentences,
+                            onSelectFormat = writeTranslateViewModel::selectFormat,
+                            onGenerateWritingPrompt = writeTranslateViewModel::generateWritingPrompt,
+                            onClearPromptForFreeWrite = writeTranslateViewModel::clearWritingPromptForFreeWrite,
+                            onWritingDraftChange = writeTranslateViewModel::updateWritingDraft,
+                            onGradeWritingSubmission = writeTranslateViewModel::gradeWritingSubmission,
+                            onSelectSavedWritingRecord = writeTranslateViewModel::selectSavedWritingRecord,
+                            onShowMessage = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                            }
                         )
 
-                        SuomiProTab.PRACTICE -> StepPlaceholderScreen(
-                            title = "⚡ Luyện tập theo điểm yếu",
-                            description = "Bài tập trắc nghiệm/điền từ có đếm giờ theo điểm yếu (Rektio, K-P-T, Phân từ, Bị động) và các tình huống giao tiếp đời sống.",
-                            onGoToArticleAnalysis = { currentTab = SuomiProTab.READ }
+                        SuomiProTab.PRACTICE -> PracticeScreen(
+                            selectedLevelCode = prSelectedLevel,
+                            selectedCategory = prSelectedCategory,
+                            selectedMode = prSelectedMode,
+                            selectedTimer = prSelectedTimer,
+                            activeDrill = prActiveDrill,
+                            currentQuestionIndex = prCurrentQuestionIndex,
+                            drillAnswers = prDrillAnswers,
+                            fillDrafts = prFillDrafts,
+                            remainingSeconds = prRemainingSeconds,
+                            isDrillFinished = prIsDrillFinished,
+                            timedOut = prTimedOut,
+                            isGeneratingDrill = prGeneratingDrill,
+                            drillError = prDrillError,
+                            selectedReadingTopic = prSelectedReadingTopic,
+                            customReadingTopic = prCustomReadingTopic,
+                            readingLessons = prReadingLessons,
+                            activeReading = prActiveReading,
+                            readingAnswers = prReadingAnswers,
+                            isGeneratingReading = prGeneratingReading,
+                            readingError = prReadingError,
+                            weaknesses = prWeaknesses,
+                            writingMistakeCounts = wtMistakeCounts,
+                            savedFinnishSet = savedFinnishSet,
+                            onSelectLevel = practiceViewModel::selectLevel,
+                            onSelectCategory = practiceViewModel::selectCategory,
+                            onSelectMode = practiceViewModel::selectMode,
+                            onSelectTimer = practiceViewModel::selectTimer,
+                            onGenerateTimedDrill = practiceViewModel::generateTimedDrill,
+                            onSelectQuestionIndex = practiceViewModel::selectQuestionIndex,
+                            onUpdateFillDraft = practiceViewModel::updateFillDraft,
+                            onAppendCharToFillDraft = practiceViewModel::appendCharToFillDraft,
+                            onSubmitDrillAnswer = { qId, ans ->
+                                practiceViewModel.submitDrillAnswer(qId, ans)
+                                todayViewModel.awardXp(5)
+                            },
+                            onFinishDrillEarly = {
+                                practiceViewModel.finishDrill(wasTimeout = false)
+                                todayViewModel.awardXp(10)
+                            },
+                            onSelectReadingTopic = practiceViewModel::selectReadingTopic,
+                            onCustomReadingTopicChange = practiceViewModel::updateCustomReadingTopic,
+                            onGenerateReading = practiceViewModel::generateReadingPassage,
+                            onSelectReading = practiceViewModel::selectReadingLesson,
+                            onDeleteReading = practiceViewModel::deleteReadingLesson,
+                            onAnswerReadingQuestion = { qId, optIdx ->
+                                practiceViewModel.answerReadingQuestion(qId, optIdx)
+                                todayViewModel.awardXp(5)
+                            },
+                            onResetReadingAnswers = practiceViewModel::resetReadingAnswers,
+                            onSaveVocabToAnki = { vocab ->
+                                viewModel.saveWord(
+                                    finnish = vocab.finnishBase,
+                                    vietnamese = vocab.vietnamese,
+                                    notes = vocab.noteVi
+                                )
+                                todayViewModel.awardXp(5)
+                            },
+                            onMarkWeaknessMastered = practiceViewModel::markWeaknessMastered,
+                            onShowMessage = { msg ->
+                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                            }
                         )
                     }
                 }
@@ -655,6 +1063,18 @@ private fun AuthenticatedSuomiProShell(
                             }
                         }
                     }
+                }
+                Button(
+                    onClick = {
+                        showModelSheet = false
+                        showCoachSheet = true
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SuomiVioletAi),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Filled.SmartToy, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Mở hộp thoại AI Coach", color = Color.White, fontWeight = FontWeight.Bold)
                 }
                 Spacer(modifier = Modifier.height(20.dp))
             }
@@ -762,6 +1182,21 @@ private fun AuthenticatedSuomiProShell(
                         modifier = Modifier.padding(12.dp)
                     )
                 }
+                if (formula.commonMistakeVi.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = SuomiRose.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, SuomiRose.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Lỗi hay gặp: ${formula.commonMistakeVi}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFFFE4E6),
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
                 formula.examples.forEach { (fi, vi) ->
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -802,6 +1237,33 @@ private fun AuthenticatedSuomiProShell(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+
+                // Daily Per-User AI Quota Status Card
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = SuomiBgDeep,
+                    border = BorderStroke(1.dp, SuomiBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Hạn mức AI hằng ngày (Firebase AI Logic + App Check)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = SuomiTealBright,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Đã dùng ${aiQuotaStatus.usedToday} / ${aiQuotaStatus.dailyLimit} lượt hôm nay · Còn lại ${aiQuotaStatus.remainingToday} lượt (làm mới lúc 00:00).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White,
+                            modifier = Modifier.testTag("settings_ai_quota_status")
+                        )
+                    }
+                }
+
                 HorizontalDivider(color = SuomiBorder)
                 Button(
                     onClick = {
@@ -821,6 +1283,19 @@ private fun AuthenticatedSuomiProShell(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Đổi trình độ (Hiện tại: ${activeLevel.code})", color = Color.White)
+                }
+
+                Button(
+                    onClick = {
+                        showSettingsSheet = false
+                        showPrivacySheet = true
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SuomiSurfaceElevated),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_privacy_policy_button")
+                ) {
+                    Text("Chính sách quyền riêng tư & Điều khoản", color = SuomiTealBright)
                 }
 
                 if (BuildConfig.DEBUG && !localDebugToken.isNullOrBlank()) {
@@ -873,6 +1348,19 @@ private fun AuthenticatedSuomiProShell(
                 Button(
                     onClick = {
                         showSettingsSheet = false
+                        showDeleteAllConfirm = true
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SuomiRose.copy(alpha = 0.22f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_delete_all_data_button")
+                ) {
+                    Text("Xóa toàn bộ dữ liệu của tôi", color = Color(0xFFFFE4E6), fontWeight = FontWeight.Bold)
+                }
+
+                Button(
+                    onClick = {
+                        showSettingsSheet = false
                         signOutUser(credentialManager = credentialManager, scope = scope)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.errorContainer),
@@ -894,6 +1382,37 @@ private fun AuthenticatedSuomiProShell(
         }
     }
 
+    if (showPrivacySheet) {
+        PrivacyPolicyModalSheet(onDismiss = { showPrivacySheet = false })
+    }
+
+    if (showDeleteAllConfirm) {
+        DeleteAllDataConfirmDialog(
+            isDeleting = isDeletingAllData,
+            onDismiss = { showDeleteAllConfirm = false },
+            onConfirmDelete = {
+                if (!isDeletingAllData) {
+                    isDeletingAllData = true
+                    scope.launch {
+                        val db = FirebaseFirestore.getInstance(context.getString(R.string.firestore_database_id))
+                        val repo = FirestoreRepository(db)
+                        val cloudResult = repo.deleteAllUserData(currentUserId)
+                        withContext(Dispatchers.IO) {
+                            UserDataDeletionManager.clearAllLocalUserData(context, currentUserId)
+                        }
+                        todayViewModel.resetInMemory()
+                        isDeletingAllData = false
+                        showDeleteAllConfirm = false
+                        if (cloudResult.isFailure) {
+                            snackbarHostState.showSnackbar("Đã xóa dữ liệu trên máy. Kiểm tra mạng để xóa hoàn tất dữ liệu đám mây.")
+                        }
+                        signOutUser(credentialManager = credentialManager, scope = scope)
+                    }
+                }
+            }
+        )
+    }
+
     // --- AI Coach Quick Sheet ---
     if (showCoachSheet) {
         ModalBottomSheet(
@@ -903,14 +1422,18 @@ private fun AuthenticatedSuomiProShell(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(540.dp)
+                    .fillMaxHeight(0.85f)
             ) {
                 ChatScreen(
                     level = activeLevel,
                     messages = chatMessages,
                     isSending = chatSending,
                     errorMessage = chatError,
-                    onSendMessage = { text, bmp -> viewModel.sendChatMessage(text, bmp) },
+                    onSendMessage = { text, bmp ->
+                        viewModel.sendChatMessage(text, bmp)
+                        todayViewModel.awardXp(5)
+                    },
+                    onRetryLastMessage = { viewModel.retryLastChatMessage() },
                     onResetChat = { viewModel.resetChat() },
                     onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
                 )
@@ -927,7 +1450,6 @@ private fun FinnishFlagBadge() {
             .clip(RoundedCornerShape(8.dp))
             .background(Color(0xFF0E1D2F))
     ) {
-        // Nordic dark cobalt cross matching Screenshot 1-11
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -937,78 +1459,10 @@ private fun FinnishFlagBadge() {
         )
         Box(
             modifier = Modifier
-                .fillMaxHeight()
-                .width(8.dp)
-                .padding(start = 0.dp)
-                .align(Alignment.CenterStart)
-                .padding(start = 0.dp)
-        )
-        Box(
-            modifier = Modifier
                 .padding(start = 9.dp)
                 .fillMaxHeight()
                 .width(8.dp)
                 .background(Color(0xFF0A4DA2))
         )
-    }
-}
-
-@Composable
-private fun StepPlaceholderScreen(
-    title: String,
-    description: String,
-    onGoToArticleAnalysis: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(20.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = SuomiSurfaceCard,
-            border = BorderStroke(1.dp, SuomiBorder),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = SuomiTealBright
-                )
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = SuomiSurfaceElevated,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "📌 Bước 1 đã sẵn sàng khung app SUOMI PRO và tính năng Đọc báo & Mổ xẻ 2 lớp AI. Bạn hãy test xong câu mẫu rồi nhắn \"tiếp\" để mình xây tiếp từng tab này nhé!",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White,
-                        modifier = Modifier.padding(12.dp)
-                    )
-                }
-                Button(
-                    onClick = onGoToArticleAnalysis,
-                    colors = ButtonDefaults.buttonColors(containerColor = SuomiCyanPrimary),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Mở ngay tab Đọc báo & Mổ xẻ",
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
     }
 }

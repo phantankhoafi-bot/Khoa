@@ -3,6 +3,7 @@ package com.example.data
 import android.graphics.Bitmap
 import android.util.Log
 import com.example.model.CefrLevel
+import com.example.util.AiUsageQuotaManager
 import com.example.model.GrammarAnalysisResult
 import com.example.model.TranslateDirection
 import com.example.model.TranslationExample
@@ -248,6 +249,7 @@ class GeminiTutorService {
         primaryTimeoutMs: Long = PRIMARY_TIMEOUT_MS,
         block: suspend (GenerativeModel) -> T
     ): T {
+        AiUsageQuotaManager.consumeOrThrow()
         try {
             return withTimeout(primaryTimeoutMs) { block(primary) }
         } catch (e: TimeoutCancellationException) {

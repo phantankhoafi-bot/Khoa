@@ -62,6 +62,7 @@ fun ChatScreen(
     isSending: Boolean,
     errorMessage: String?,
     onSendMessage: (String, Bitmap?) -> Unit,
+    onRetryLastMessage: () -> Unit,
     onResetChat: () -> Unit,
     onShowMessage: (String) -> Unit
 ) {
@@ -153,12 +154,23 @@ fun ChatScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 4.dp)
             ) {
-                Text(
-                    text = errorMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.padding(10.dp)
-                )
+                Row(
+                    modifier = Modifier.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    AssistChip(
+                        onClick = onRetryLastMessage,
+                        label = { Text("Thử lại") }
+                    )
+                }
             }
         }
 

@@ -9,11 +9,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -30,10 +29,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
-import com.example.ui.theme.SuomiAmber
 import com.example.ui.theme.SuomiBorder
-import com.example.ui.theme.SuomiCyanPrimary
-import com.example.ui.theme.SuomiEmerald
 import com.example.ui.theme.SuomiSurfaceCard
 import com.example.ui.theme.SuomiTealBright
 import com.example.ui.theme.SuomiVioletAi
@@ -48,14 +44,14 @@ val VoxelObsidian = Color(0xFF0F1926)
 val VoxelStone = Color(0xFF1A2A3B)
 
 /**
- * Tactile 3D Minecraft-inspired blocky card with a chunky bottom lip and crisp pixel-clean bevel.
+ * Tactile Nordic elevated card with subtle bottom depth lip and crisp border.
  */
 @Composable
 fun VoxelBlockCard(
     modifier: Modifier = Modifier,
     accentColor: Color = SuomiBorder,
     containerColor: Color = SuomiSurfaceCard,
-    shadowLipColor: Color = Color(0xFF050A11),
+    shadowLipColor: Color = Color(0xFF0A192B),
     content: @Composable ColumnScope.() -> Unit
 ) {
     Box(
@@ -63,16 +59,16 @@ fun VoxelBlockCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
             .background(shadowLipColor)
-            .padding(bottom = 4.dp)
+            .padding(bottom = 2.5.dp)
     ) {
         Surface(
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(13.dp),
             color = containerColor,
-            border = BorderStroke(2.dp, accentColor.copy(alpha = 0.72f)),
+            border = BorderStroke(1.5.dp, accentColor.copy(alpha = 0.65f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(14.dp),
+                modifier = Modifier.padding(12.dp),
                 content = content
             )
         }
@@ -80,7 +76,7 @@ fun VoxelBlockCard(
 }
 
 /**
- * Segmented glowing green Minecraft XP bar.
+ * Segmented aurora progress bar.
  */
 @Composable
 fun VoxelSegmentedXpBar(
@@ -108,7 +104,72 @@ fun VoxelSegmentedXpBar(
 }
 
 /**
- * Lively Minecraft Voxel Nordic Hero Banner showing Level, XP, Saved Word Emeralds & Finnish Village artwork.
+ * Original Scandinavian editorial aurora banner that scales cleanly under large system fonts (1.5x–2.0x).
+ */
+@Composable
+fun NordicHeroBanner(
+    badgeText: String,
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .heightIn(min = 128.dp)
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.img_nordic_aurora_banner_1798103123596),
+            contentDescription = "Cảnh hồ Bắc Âu dưới cực quang",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.matchParentSize()
+        )
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color(0x4407111C), Color(0xE607111C))
+                    )
+                )
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = VoxelGrassDark.copy(alpha = 0.92f),
+                border = BorderStroke(1.dp, VoxelGrassGreen)
+            ) {
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = Color.White
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = Color(0xFFE2E8F0)
+            )
+        }
+    }
+}
+
+/**
+ * Original Nordic Aurora Learning Hero Banner showing Level, XP & Saved Words (large-font-safe).
  */
 @Composable
 fun VoxelWorldHeroBanner(
@@ -127,38 +188,38 @@ fun VoxelWorldHeroBanner(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF050A11))
-            .padding(bottom = 4.dp)
+            .background(Color(0xFF0A192B))
+            .padding(bottom = 2.5.dp)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(148.dp)
+                .heightIn(min = 122.dp)
                 .clip(RoundedCornerShape(14.dp))
         ) {
             Image(
-                painter = painterResource(id = R.drawable.img_voxel_nordic_world_1798066198308),
-                contentDescription = "Thế giới khối vuông học tiếng Phần Lan",
+                painter = painterResource(id = R.drawable.img_nordic_aurora_banner_1798103123596),
+                contentDescription = "Cảnh thiên nhiên Phần Lan dưới cực quang",
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.matchParentSize()
             )
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .matchParentSize()
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color(0x3307111C),
-                                Color(0xD907111C)
+                                Color(0x3D07111C),
+                                Color(0xE607111C)
                             )
                         )
                     )
             )
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
                     .padding(14.dp),
-                verticalArrangement = Arrangement.SpaceBetween
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -171,7 +232,7 @@ fun VoxelWorldHeroBanner(
                         border = BorderStroke(1.5.dp, VoxelGrassGreen)
                     ) {
                         Text(
-                            text = "🧱 LVL $craftLevel · $levelCode",
+                            text = "CẤP $craftLevel · $levelCode",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White,
@@ -185,7 +246,7 @@ fun VoxelWorldHeroBanner(
                             border = BorderStroke(1.dp, VoxelDiamond)
                         ) {
                             Text(
-                                text = "💎 $totalWords từ",
+                                text = "$totalWords từ",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = VoxelDiamond,
@@ -198,7 +259,7 @@ fun VoxelWorldHeroBanner(
                             border = BorderStroke(1.dp, VoxelGold)
                         ) {
                             Text(
-                                text = "⚡ $totalXp XP",
+                                text = "$totalXp XP",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = VoxelGold,
@@ -238,7 +299,7 @@ fun VoxelWorldHeroBanner(
 }
 
 /**
- * Vibrant Voxel Comic Studio Header Banner for the AI Doraemon/Songoku Manga Studio tab.
+ * Original Scandinavian Watercolor Comic Studio Header Banner (large-font-safe).
  */
 @Composable
 fun VoxelComicStudioBanner(
@@ -250,35 +311,35 @@ fun VoxelComicStudioBanner(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF050A11))
-            .padding(bottom = 4.dp)
+            .background(Color(0xFF0A192B))
+            .padding(bottom = 2.5.dp)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(142.dp)
+                .heightIn(min = 122.dp)
                 .clip(RoundedCornerShape(14.dp))
         ) {
             Image(
-                painter = painterResource(id = R.drawable.img_voxel_comic_studio_1798066199510),
-                contentDescription = "Xưởng vẽ truyện tranh AI từ mới",
+                painter = painterResource(id = R.drawable.img_nordic_comic_banner_1798103127874),
+                contentDescription = "Góc sáng tác truyện tranh học tiếng Phần Lan",
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier.matchParentSize()
             )
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .matchParentSize()
                     .background(
                         Brush.verticalGradient(
-                            colors = listOf(Color(0x2208101C), Color(0xE008101C))
+                            colors = listOf(Color(0x3308101C), Color(0xEB08101C))
                         )
                     )
             )
             Column(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
                     .padding(14.dp),
-                verticalArrangement = Arrangement.SpaceBetween
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -290,7 +351,7 @@ fun VoxelComicStudioBanner(
                         border = BorderStroke(1.dp, VoxelAmethyst)
                     ) {
                         Text(
-                            text = "🎨 XƯỞNG TRUYỆN TRANH AI",
+                            text = "XƯỞNG TRUYỆN TRANH AI",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White,
@@ -303,7 +364,7 @@ fun VoxelComicStudioBanner(
                         border = BorderStroke(1.dp, SuomiTealBright)
                     ) {
                         Text(
-                            text = "📖 $chaptersCount trang · 💎 $wordsAvailable từ",
+                            text = "$chaptersCount trang · $wordsAvailable từ",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = SuomiTealBright,
@@ -312,17 +373,17 @@ fun VoxelComicStudioBanner(
                     }
                 }
 
-                Column {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = "Biến 10 từ mới thành trang truyện Doraemon / Songoku!",
+                        text = "Truyện tranh 4 khung Mèo Lumi & Minh từ vựng mới!",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = Color.White
                     )
                     Text(
-                        text = "Mỗi lần nạp từ mới, AI vẽ nối tiếp sang Trang 1 → Trang 2 → Trang 3...",
+                        text = "AI viết thoại Phần–Việt + Prompt 2×2 đồng nhất để copy vẽ & tải ảnh lên.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFCBD5E1)
+                        color = Color(0xFFE2E8F0)
                     )
                 }
             }
