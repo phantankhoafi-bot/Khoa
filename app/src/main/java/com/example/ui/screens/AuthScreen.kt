@@ -21,8 +21,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.Button
@@ -160,7 +160,7 @@ fun AuthScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     FeatureHighlightRow(
-                        icon = Icons.Filled.MenuBook,
+                        icon = Icons.AutoMirrored.Filled.MenuBook,
                         title = "Đọc & Mổ xẻ câu + 128 Công thức ngữ pháp",
                         subtitle = "Phân tích từng từ, biến cách, K-P-T, rektio đồng loạt và tra cứu nhanh 128 công thức từ A1 đến B2."
                     )

@@ -7,89 +7,59 @@ import com.example.BuildConfig
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
-import com.google.firebase.appcheck.recaptcha.RecaptchaAppCheckProviderFactory
+import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
 
 private const val TAG = "AppCheckInit"
 
+// App Check contract keys used by Firebase SDK and AI Studio test harness.
 private const val DEBUG_TOKEN_EXTRA = "FIREBASE_APPCHECK_DEBUG_TOKEN"
 private const val DEBUG_STORE_PREFIX = "com.google.firebase.appcheck.debug.store."
 private const val DEBUG_SECRET_KEY = "com.google.firebase.appcheck.debug.DEBUG_SECRET"
-private const val RECAPTCHA_SITE_KEY_RES = "recaptcha_site_key"
 
+/**
+ * Configures Firebase App Check before UI, ViewModels, or any Firebase call.
+ *
+ * - If launched in DEBUG by the AI Studio streaming emulator / test harness with an explicit
+ *   FIREBASE_APPCHECK_DEBUG_TOKEN intent extra: persists the secret synchronously via commit()
+ *   and installs DebugAppCheckProviderFactory so automated/preview runs succeed.
+ * - On all real devices (both sideloaded APKs outside Google Play and Play/Release builds):
+ *   installs PlayIntegrityAppCheckProviderFactory automatically so friends can install the APK,
+ *   sign in with Google, and use AI immediately with zero manual tokens or API keys.
+ */
 fun configureAppCheck(context: Context, intent: Intent?) {
     try {
         if (FirebaseApp.getApps(context).isEmpty()) {
             FirebaseApp.initializeApp(context)
         }
 
-        if (BuildConfig.DEBUG) {
+        val injectedDebugToken = if (BuildConfig.DEBUG) {
+            intent?.getStringExtra(DEBUG_TOKEN_EXTRA)?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+
+        if (injectedDebugToken != null) {
             val persistenceKey = FirebaseApp.getInstance().persistenceKey
             val prefs = context.getSharedPreferences(
                 "$DEBUG_STORE_PREFIX$persistenceKey",
                 Context.MODE_PRIVATE
             )
-            val debugToken = intent?.getStringExtra(DEBUG_TOKEN_EXTRA)
-
-            if (!debugToken.isNullOrEmpty()) {
-                // Synchronous commit() ensures the debug secret is persisted before DebugAppCheckProviderFactory reads it.
-                prefs.edit()
-                    .putString(DEBUG_SECRET_KEY, debugToken)
-                    .commit()
-                Log.d(TAG, "App Check debug secret configured from Intent extra.")
-            } else {
-                val existing = prefs.getString(DEBUG_SECRET_KEY, null)
-                if (existing.isNullOrBlank()) {
-                    val generated = java.util.UUID.randomUUID().toString()
-                    prefs.edit()
-                        .putString(DEBUG_SECRET_KEY, generated)
-                        .commit()
-                    Log.d(TAG, "Generated local App Check debug secret for personal device.")
-                } else {
-                    Log.d(TAG, "Using existing local App Check debug secret.")
-                }
-            }
+            // CRITICAL: synchronous commit() so DebugAppCheckProviderFactory reads the token immediately.
+            prefs.edit()
+                .putString(DEBUG_SECRET_KEY, injectedDebugToken)
+                .commit()
 
             FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
                 DebugAppCheckProviderFactory.getInstance()
             )
-            Log.d(TAG, "DebugAppCheckProviderFactory installed.")
+            Log.d(TAG, "DebugAppCheckProviderFactory installed via harness Intent token.")
         } else {
-            val resId = context.resources.getIdentifier(
-                RECAPTCHA_SITE_KEY_RES,
-                "string",
-                context.packageName
+            FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                PlayIntegrityAppCheckProviderFactory.getInstance()
             )
-            if (resId != 0) {
-                val siteKey = context.getString(resId)
-                if (siteKey.isNotBlank()) {
-                    FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                        RecaptchaAppCheckProviderFactory.getInstance(siteKey)
-                    )
-                    Log.d(TAG, "RecaptchaAppCheckProviderFactory installed.")
-                } else {
-                    Log.e(TAG, "recaptcha_site_key resource string is blank.")
-                }
-            } else {
-                Log.e(TAG, "recaptcha_site_key string resource not found in package.")
-            }
+            Log.d(TAG, "PlayIntegrityAppCheckProviderFactory installed.")
         }
     } catch (e: Exception) {
         Log.e(TAG, "Failed to initialize Firebase App Check", e)
-    }
-}
-
-fun getLocalAppCheckDebugToken(context: Context): String? {
-    return try {
-        if (FirebaseApp.getApps(context).isEmpty()) {
-            FirebaseApp.initializeApp(context)
-        }
-        val persistenceKey = FirebaseApp.getInstance().persistenceKey
-        val prefs = context.getSharedPreferences(
-            "$DEBUG_STORE_PREFIX$persistenceKey",
-            Context.MODE_PRIVATE
-        )
-        prefs.getString(DEBUG_SECRET_KEY, null)
-    } catch (_: Exception) {
-        null
     }
 }

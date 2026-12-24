@@ -6,7 +6,6 @@ import com.example.model.SentenceTranslationGrade
 import com.example.model.TranslationDrillItem
 import com.example.model.TranslationDrillSet
 import com.example.model.WriteTopic
-import com.example.util.AiUsageQuotaManager
 import com.example.model.WritingErrorItem
 import com.example.model.WritingFormat
 import com.example.model.WritingPromptTask
@@ -201,7 +200,6 @@ class WriteTranslateService {
         fallback: GenerativeModel,
         input: Content
     ): String {
-        AiUsageQuotaManager.consumeOrThrow()
         return try {
             withTimeout(WT_PRIMARY_TIMEOUT_MS) {
                 val sb = StringBuilder()

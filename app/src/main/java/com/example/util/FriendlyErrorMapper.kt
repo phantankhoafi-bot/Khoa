@@ -28,11 +28,8 @@ object FriendlyErrorMapper {
             .lowercase()
 
         return when {
-            error is AiDailyQuotaExceededException ->
-                "Bạn đã dùng hết ${error.dailyLimit} lượt AI hôm nay. Hạn mức sẽ tự làm mới vào ngày mai."
-
-            "app check" in msg || "attestation" in msg ->
-                "Máy chưa kích hoạt App Check. Mở Cài đặt (⚙️) để chép mã."
+            "app check" in msg || "attestation" in msg || "play integrity" in msg ->
+                "Không xác thực được thiết bị (App Check / Play Integrity). Kiểm tra mạng và Google Play Services rồi bấm Thử lại."
 
             error is TimeoutCancellationException ||
                 error is RequestTimeoutException ||

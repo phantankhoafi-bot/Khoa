@@ -19,11 +19,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -542,7 +542,7 @@ fun WritingStudioSection(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("AI đang chấm điểm & soi từng lỗi...", color = Color(0xFF042430), fontWeight = FontWeight.ExtraBold)
                 } else {
-                    Icon(Icons.Filled.FactCheck, contentDescription = null, tint = Color(0xFF042430), modifier = Modifier.size(18.dp))
+                    Icon(Icons.AutoMirrored.Filled.FactCheck, contentDescription = null, tint = Color(0xFF042430), modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Chấm điểm & Đánh dấu lỗi", color = Color(0xFF042430), fontWeight = FontWeight.ExtraBold)
                 }

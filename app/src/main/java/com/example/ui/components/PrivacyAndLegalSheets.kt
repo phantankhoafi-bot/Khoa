@@ -82,7 +82,7 @@ fun PrivacyPolicyModalSheet(
             )
             PolicySectionCard(
                 title = "2. Xử lý AI an toàn (Firebase AI Logic)",
-                body = "Các đoạn văn bản, bài viết, hoặc bản ghi âm luyện nói bạn gửi sẽ được chuyển trực tiếp qua Firebase AI Logic (có bảo vệ App Check và giới hạn lượt mỗi ngày) để chấm điểm và giải thích. Ứng dụng không nhúng API key riêng tư trong mã nguồn và không bán dữ liệu cho bên thứ ba."
+                body = "Các đoạn văn bản, bài viết, hoặc bản ghi âm luyện nói bạn gửi sẽ được chuyển trực tiếp qua Firebase AI Logic (có bảo vệ App Check) để chấm điểm và giải thích. Ứng dụng không nhúng API key riêng tư trong mã nguồn và không bán dữ liệu cho bên thứ ba."
             )
             PolicySectionCard(
                 title = "3. Quyền Micro & Ảnh",

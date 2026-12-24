@@ -11,7 +11,6 @@ import com.example.model.ReadingQuestion
 import com.example.model.ReadingTopic
 import com.example.model.ReadingVocabItem
 import com.example.model.WeaknessItem
-import com.example.util.AiUsageQuotaManager
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -181,7 +180,6 @@ class PracticeService {
         fallback: GenerativeModel,
         input: Content
     ): String {
-        AiUsageQuotaManager.consumeOrThrow()
         return try {
             withTimeout(PR_PRIMARY_TIMEOUT_MS) {
                 val sb = StringBuilder()

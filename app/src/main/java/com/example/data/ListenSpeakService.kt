@@ -3,7 +3,6 @@ package com.example.data
 import android.util.Log
 import com.example.model.DialogueLine
 import com.example.model.ListenTopic
-import com.example.util.AiUsageQuotaManager
 import com.example.model.ListeningDialogueLesson
 import com.example.model.ListeningQuestion
 import com.example.model.PronunciationIssue
@@ -183,7 +182,6 @@ class ListenSpeakService {
         primaryTimeoutMs: Long,
         fallbackTimeoutMs: Long
     ): String {
-        AiUsageQuotaManager.consumeOrThrow()
         return try {
             withTimeout(primaryTimeoutMs) {
                 val sb = StringBuilder()

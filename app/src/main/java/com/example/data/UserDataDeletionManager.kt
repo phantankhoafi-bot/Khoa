@@ -1,7 +1,6 @@
 package com.example.data
 
 import android.content.Context
-import com.example.util.AiUsageQuotaManager
 import java.io.File
 
 /**
@@ -33,8 +32,7 @@ object UserDataDeletionManager {
             runCatching { if (dir.exists()) dir.deleteRecursively() }
         }
 
-        // Clear local daily progress & AI quota counters
+        // Clear local daily progress
         runCatching { LocalDailyProgressStore(appContext).clearUser(userId) }
-        runCatching { AiUsageQuotaManager.clearUser(appContext, userId) }
     }
 }

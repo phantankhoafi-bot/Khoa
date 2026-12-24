@@ -2,7 +2,6 @@ package com.example.data
 
 import android.util.Log
 import com.example.model.CefrLevel
-import com.example.util.AiUsageQuotaManager
 import com.example.model.WordQuickLookup
 import com.example.model.YOUTUBE_CHUNK_SECONDS
 import com.example.model.YouTubeSubtitleSegment
@@ -164,7 +163,6 @@ class YouTubeLearningService {
         chunkIndex: Int,
         knownDurationSec: Int
     ): Pair<Int, List<YouTubeSubtitleSegment>> {
-        AiUsageQuotaManager.consumeOrThrow()
         val windowStartSec = chunkIndex * YOUTUBE_CHUNK_SECONDS
         val rawWindowEndSec = (chunkIndex + 1) * YOUTUBE_CHUNK_SECONDS
         val windowEndSec = if (knownDurationSec > 0) rawWindowEndSec.coerceAtMost(knownDurationSec) else rawWindowEndSec
@@ -251,7 +249,6 @@ class YouTubeLearningService {
         sentenceVi: String,
         level: CefrLevel
     ): WordQuickLookup {
-        AiUsageQuotaManager.consumeOrThrow()
         val cleanWord = word.trim().trim { !it.isLetterOrDigit() && it != '-' && it != '\'' }
         val prompt = """
             Phân tích nhanh từ tiếng Phần Lan "$cleanWord" trong câu:

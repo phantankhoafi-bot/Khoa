@@ -17,10 +17,10 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.DoneAll
-import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -632,7 +632,7 @@ private fun TranslationSentenceCard(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Đang chấm câu ${item.index}...", color = Color.White, fontWeight = FontWeight.Bold)
             } else {
-                Icon(Icons.Filled.FactCheck, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                Icon(Icons.AutoMirrored.Filled.FactCheck, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = if (item.grade == null) "Chấm câu ${item.index}" else "Chấm lại câu ${item.index}",

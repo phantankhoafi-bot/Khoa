@@ -2,7 +2,6 @@ package com.example.data
 
 import android.util.Log
 import com.example.model.CefrLevel
-import com.example.util.AiUsageQuotaManager
 import com.example.model.DeepSentenceAnalysis
 import com.example.model.DeepWordAnalysis
 import com.example.model.GeminiModelOption
@@ -258,7 +257,6 @@ class DeepArticleAnalyzerService {
         selectedModel: GeminiModelOption,
         onStageChanged: (String) -> Unit
     ): DeepSentenceAnalysis {
-        AiUsageQuotaManager.consumeOrThrow()
         onStageChanged("Bước 1/2: Đang mổ xẻ (${selectedModel.displayNameVi})...")
 
         val pass1Primary = buildModel(

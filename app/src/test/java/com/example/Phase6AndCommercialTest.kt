@@ -14,9 +14,6 @@ import com.example.model.SrsScheduler
 import com.example.model.SrsWordRecord
 import com.example.model.TodayPlanAction
 import com.example.model.WeaknessItem
-import com.example.util.AiDailyQuotaExceededException
-import com.example.util.AiQuotaTracker
-import com.example.util.DEFAULT_DAILY_AI_LIMIT
 import com.example.util.FriendlyErrorMapper
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -319,41 +316,7 @@ class Phase6AndCommercialTest {
     }
 
     // -------------------------------------------------------------------------
-    // 4. Per-User Daily AI Quota Guard & Vietnamese Friendly Error Mapping
-    // -------------------------------------------------------------------------
-    @Test
-    fun aiQuotaTrackerEnforcesPerUserDailyLimitAndResetsNextDay() {
-        val tracker = AiQuotaTracker(dailyLimit = DEFAULT_DAILY_AI_LIMIT)
-        val day = 20_500L
-
-        repeat(DEFAULT_DAILY_AI_LIMIT) {
-            tracker.consumeOrThrow("user_a", day)
-        }
-        assertEquals(0, tracker.getStatus("user_a", day).remainingToday)
-        assertTrue(tracker.getStatus("user_a", day).isExhausted)
-
-        // 121st call for user_a must throw AiDailyQuotaExceededException
-        try {
-            tracker.consumeOrThrow("user_a", day)
-            fail("Expected AiDailyQuotaExceededException after $DEFAULT_DAILY_AI_LIMIT calls")
-        } catch (e: AiDailyQuotaExceededException) {
-            val friendly = FriendlyErrorMapper.toVietnameseMessage(e)
-            assertTrue(friendly.contains("$DEFAULT_DAILY_AI_LIMIT"))
-            assertFalse(friendly.contains("Exception"))
-        }
-
-        // user_b on the same day is completely unaffected
-        val statusB = tracker.consumeOrThrow("user_b", day)
-        assertEquals(1, statusB.usedToday)
-        assertEquals(DEFAULT_DAILY_AI_LIMIT - 1, statusB.remainingToday)
-
-        // Next day resets user_a cleanly
-        val statusANextDay = tracker.consumeOrThrow("user_a", day + 1L)
-        assertEquals(1, statusANextDay.usedToday)
-    }
-
-    // -------------------------------------------------------------------------
-    // 5. Commercial Brand & IP Safety (Original Mascot Only)
+    // 4. Commercial Brand & IP Safety (Original Mascot Only)
     // -------------------------------------------------------------------------
     @Test
     fun comicMascotAndStylesContainNoThirdPartyTrademarks() {
@@ -372,5 +335,14 @@ class Phase6AndCommercialTest {
 
         // Legacy saved style ID still resolves safely without crashing
         assertEquals(ComicStyle.MEO_U_WATERCOLOR, ComicStyle.fromId("meo_u_voxel"))
+    }
+
+    @Test
+    fun appCheckErrorGuidesPlayIntegrityWithoutManualTokenPrompt() {
+        val msg = FriendlyErrorMapper.toVietnameseMessage(
+            IllegalStateException("App Check attestation failed: 403")
+        )
+        assertTrue(msg.contains("Play Integrity"))
+        assertFalse("Must never ask end users to copy a manual App Check token", msg.contains("chép mã"))
     }
 }

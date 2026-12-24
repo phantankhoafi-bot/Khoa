@@ -10,7 +10,6 @@ import com.example.model.FlashcardAiInsight
 import com.example.model.ORIGINAL_CHARACTER_BIBLE_EN
 import com.example.model.SavedWord
 import com.example.model.WeaknessOverview
-import com.example.util.AiUsageQuotaManager
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -174,7 +173,6 @@ class ComicStoryService {
         episodeNumber: Int,
         previousRecap: String?
     ): ComicChapter {
-        AiUsageQuotaManager.consumeOrThrow()
         val wordSummary = words.joinToString("\n") { w ->
             "- ${w.finnish} (${w.vietnamese.ifBlank { "từ tiếng Phần Lan" }})"
         }
@@ -325,7 +323,6 @@ class ComicStoryService {
         frequentlyForgottenWords: List<SavedWord>,
         level: CefrLevel
     ): FlashcardAiInsight {
-        AiUsageQuotaManager.consumeOrThrow()
         val weakContext = if (frequentlyForgottenWords.isNotEmpty()) {
             "Một số từ người học hay quên gần đây: " +
                 frequentlyForgottenWords.take(6).joinToString(", ") { "${it.finnish} (${it.vietnamese})" }
@@ -374,7 +371,6 @@ class ComicStoryService {
         weakWords: List<SavedWord>,
         level: CefrLevel
     ): WeaknessOverview {
-        AiUsageQuotaManager.consumeOrThrow()
         val listText = weakWords.take(15).joinToString("\n") {
             "- ${it.finnish} (${it.vietnamese}) ${it.keyForms}"
         }

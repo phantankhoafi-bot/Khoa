@@ -113,7 +113,6 @@ import com.example.data.UserDataDeletionManager
 import com.example.data.WriteTranslateService
 import com.example.data.YouTubeLearningService
 import com.example.firebase.authStateFlow
-import com.example.firebase.getLocalAppCheckDebugToken
 import com.example.firebase.signOutUser
 import com.example.model.CefrLevel
 import com.example.model.DataUiState
@@ -146,7 +145,6 @@ import com.example.ui.theme.SuomiSurfaceCard
 import com.example.ui.theme.SuomiSurfaceElevated
 import com.example.ui.theme.SuomiTealBright
 import com.example.ui.theme.SuomiVioletAi
-import com.example.util.AiUsageQuotaManager
 import com.example.util.FinnishTtsManager
 import com.example.viewmodel.ListenSpeakViewModel
 import com.example.viewmodel.PracticeViewModel
@@ -211,10 +209,8 @@ private fun AuthenticatedSuomiProShell(
 
     val todayViewModel: TodayViewModel = viewModel(key = "today_$currentUserId")
     val todayUiState by todayViewModel.uiState.collectAsStateWithLifecycle()
-    val aiQuotaStatus by AiUsageQuotaManager.quotaStatus.collectAsStateWithLifecycle()
 
     LaunchedEffect(currentUserId) {
-        AiUsageQuotaManager.bindUser(context, currentUserId)
         todayViewModel.bindUser(currentUserId)
     }
 
@@ -1217,9 +1213,6 @@ private fun AuthenticatedSuomiProShell(
 
     // --- Settings Sheet ---
     if (showSettingsSheet) {
-        val localDebugToken = remember(showSettingsSheet) {
-            if (BuildConfig.DEBUG) getLocalAppCheckDebugToken(context) else null
-        }
         ModalBottomSheet(
             onDismissRequest = { showSettingsSheet = false },
             containerColor = SuomiSurfaceCard
@@ -1237,32 +1230,6 @@ private fun AuthenticatedSuomiProShell(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-
-                // Daily Per-User AI Quota Status Card
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = SuomiBgDeep,
-                    border = BorderStroke(1.dp, SuomiBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "Hạn mức AI hằng ngày (Firebase AI Logic + App Check)",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = SuomiTealBright,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Đã dùng ${aiQuotaStatus.usedToday} / ${aiQuotaStatus.dailyLimit} lượt hôm nay · Còn lại ${aiQuotaStatus.remainingToday} lượt (làm mới lúc 00:00).",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White,
-                            modifier = Modifier.testTag("settings_ai_quota_status")
-                        )
-                    }
-                }
 
                 HorizontalDivider(color = SuomiBorder)
                 Button(
@@ -1296,53 +1263,6 @@ private fun AuthenticatedSuomiProShell(
                         .testTag("settings_privacy_policy_button")
                 ) {
                     Text("Chính sách quyền riêng tư & Điều khoản", color = SuomiTealBright)
-                }
-
-                if (BuildConfig.DEBUG && !localDebugToken.isNullOrBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = SuomiBgDeep,
-                        border = BorderStroke(1.dp, SuomiVioletAi.copy(alpha = 0.55f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "🔑 Mã App Check của máy này (kích hoạt AI)",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = SuomiTealBright
-                            )
-                            Text(
-                                text = localDebugToken,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White
-                            )
-                            Button(
-                                onClick = {
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    clipboard.setPrimaryClip(ClipData.newPlainText("App Check Debug Token", localDebugToken))
-                                    scope.launch {
-                                        snackbarHostState.showSnackbar("Đã chép mã App Check! Dán vào Firebase App Check → Manage debug tokens.")
-                                    }
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = SuomiVioletAi),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("copy_app_check_token_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.ContentCopy,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Chép mã App Check Token", color = Color.White)
-                            }
-                        }
-                    }
                 }
 
                 Button(
