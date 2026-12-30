@@ -279,6 +279,7 @@ private fun AuthenticatedSuomiProShell(
     val comicChapters by viewModel.comicChapters.collectAsStateWithLifecycle()
     val isGeneratingComicScript by viewModel.isGeneratingComicScript.collectAsStateWithLifecycle()
     val comicError by viewModel.comicError.collectAsStateWithLifecycle()
+    val vocabImportState by viewModel.vocabImportState.collectAsStateWithLifecycle()
 
     val youtubeViewModel: YouTubeViewModel = viewModel(
         key = "yt_$currentUserId",
@@ -749,6 +750,7 @@ private fun AuthenticatedSuomiProShell(
                             comicChapters = comicChapters,
                             isGeneratingComicScript = isGeneratingComicScript,
                             comicError = comicError,
+                            vocabImportState = vocabImportState,
                             onRateFlashcard = { word, rating ->
                                 viewModel.rateFlashcard(word, rating)
                                 todayViewModel.awardXp(5)
@@ -765,6 +767,12 @@ private fun AuthenticatedSuomiProShell(
                                 viewModel.saveWord(fi, vi, type, forms, spoken, ex, notes)
                                 todayViewModel.awardXp(5)
                             },
+                            onImportWordsWithAi = { rawText, onDone ->
+                                viewModel.importWordsWithAi(rawText, onDone)
+                                todayViewModel.awardXp(10)
+                            },
+                            onCancelVocabImport = viewModel::cancelVocabImport,
+                            onAutoFillWordWithAi = viewModel::autoFillSingleWordWithAi,
                             onUpdateWord = { id, fi, vi, type, forms, spoken, ex, notes ->
                                 viewModel.updateWord(id, fi, vi, type, forms, spoken, ex, notes)
                             },

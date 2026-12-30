@@ -2,6 +2,9 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -26,10 +29,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -49,6 +54,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +70,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.example.R
+import com.example.data.EnrichedWordDraft
+import com.example.data.VocabImportParser
+import com.example.data.VocabImportUiState
 import java.io.File
 import com.example.model.ComicChapter
 import com.example.model.ComicStyle
@@ -74,6 +83,7 @@ import com.example.model.SavedWord
 import com.example.model.SrsRating
 import com.example.model.SrsWordRecord
 import com.example.model.WeaknessOverview
+import com.example.ui.components.VocabQuickImportDialog
 import com.example.ui.components.VoxelBlockCard
 import com.example.ui.components.VoxelDiamond
 import com.example.ui.components.VoxelGold
@@ -84,6 +94,7 @@ import com.example.ui.theme.SuomiCyanPrimary
 import com.example.ui.theme.SuomiSurfaceElevated
 import com.example.ui.theme.SuomiVioletAi
 import com.example.util.FinnishTtsManager
+import kotlinx.coroutines.launch
 
 private enum class WordsSubMode(val label: String, val tag: String) {
     FLASHCARDS("🃏 Flashcard", "words_mode_flashcard_chip"),
@@ -112,6 +123,7 @@ fun MyWordsScreen(
     comicChapters: List<ComicChapter>,
     isGeneratingComicScript: Boolean,
     comicError: String?,
+    vocabImportState: VocabImportUiState = VocabImportUiState(),
     onRateFlashcard: (SavedWord, SrsRating) -> Unit,
     onRequestFlashcardAiHelp: (SavedWord) -> Unit,
     onRequestWeaknessOverview: () -> Unit,
@@ -119,6 +131,11 @@ fun MyWordsScreen(
     onGenerateNextComicChapter: (Set<String>, String) -> Unit,
     onAttachComicImage: (String, Uri) -> Unit,
     onAddWord: (String, String, String, String, String, String, String) -> Unit,
+    onImportWordsWithAi: (String, () -> Unit) -> Unit = { _, _ -> },
+    onCancelVocabImport: () -> Unit = {},
+    onAutoFillWordWithAi: suspend (String) -> Result<EnrichedWordDraft> = {
+        Result.failure(IllegalStateException("Chưa kết nối AI."))
+    },
     onUpdateWord: (String, String, String, String, String, String, String, String) -> Unit,
     onDeleteWord: (SavedWord) -> Unit,
     onShowMessage: (String) -> Unit
@@ -133,7 +150,39 @@ fun MyWordsScreen(
     var searchQuery by remember { mutableStateOf("") }
     var masteryFilter by remember { mutableStateOf(MasteryFilter.ALL) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var showQuickImportDialog by remember { mutableStateOf(false) }
+    var quickImportText by remember { mutableStateOf("") }
+    var pickedTxtName by remember { mutableStateOf<String?>(null) }
     var editingWord by remember { mutableStateOf<SavedWord?>(null) }
+
+    val txtFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val displayName = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: "danh_sach_tu.txt"
+
+        VocabImportParser.readTextFromUri(context, uri)
+            .onSuccess { text ->
+                quickImportText = text
+                pickedTxtName = displayName
+                showQuickImportDialog = true
+            }
+            .onFailure { err ->
+                onShowMessage(err.message ?: "Không đọc được file .txt đã chọn.")
+            }
+    }
+
+    val launchTxtPicker: () -> Unit = {
+        try {
+            txtFilePicker.launch(arrayOf("text/plain", "text/*"))
+        } catch (_: Exception) {
+            onShowMessage("Không mở được trình chọn file trên thiết bị này.")
+        }
+    }
 
     val speakFinnish: (String) -> Unit = { phrase ->
         if (!ttsManager.speak(phrase, slow = false)) {
@@ -242,6 +291,8 @@ fun MyWordsScreen(
                         WordsSubMode.FLASHCARDS -> {
                             if (allWords.isEmpty()) {
                                 EmptyWordsState(
+                                    onQuickImportClick = { showQuickImportDialog = true },
+                                    onPickTxtClick = launchTxtPicker,
                                     onAddClick = { showAddDialog = true },
                                     onGoComic = { mode = WordsSubMode.COMIC_STUDIO }
                                 )
@@ -268,6 +319,8 @@ fun MyWordsScreen(
                         WordsSubMode.LIST -> {
                             if (allWords.isEmpty()) {
                                 EmptyWordsState(
+                                    onQuickImportClick = { showQuickImportDialog = true },
+                                    onPickTxtClick = launchTxtPicker,
                                     onAddClick = { showAddDialog = true },
                                     onGoComic = { mode = WordsSubMode.COMIC_STUDIO }
                                 )
@@ -296,7 +349,92 @@ fun MyWordsScreen(
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     item {
-                                        Button(
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Button(
+                                                onClick = { showQuickImportDialog = true },
+                                                colors = ButtonDefaults.buttonColors(containerColor = SuomiVioletAi),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("quick_import_words_button")
+                                            ) {
+                                                Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Nhập từ (AI dịch)",
+                                                    color = Color.White,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Button(
+                                                onClick = launchTxtPicker,
+                                                colors = ButtonDefaults.buttonColors(containerColor = VoxelGrassDark),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("import_txt_file_button")
+                                            ) {
+                                                Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = "Nhập file .txt",
+                                                    color = Color.White,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (vocabImportState.isImporting) {
+                                        item {
+                                            Surface(
+                                                shape = RoundedCornerShape(12.dp),
+                                                color = SuomiVioletAi.copy(alpha = 0.2f),
+                                                border = BorderStroke(1.dp, SuomiVioletAi),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        modifier = Modifier.weight(1f)
+                                                    ) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(18.dp),
+                                                            strokeWidth = 2.dp,
+                                                            color = SuomiCyanPrimary
+                                                        )
+                                                        Spacer(modifier = Modifier.width(10.dp))
+                                                        Text(
+                                                            text = vocabImportState.progressText.ifBlank { "✨ AI đang dịch & thêm từ..." },
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = Color.White
+                                                        )
+                                                    }
+                                                    TextButton(onClick = onCancelVocabImport) {
+                                                        Text("Dừng", color = SuomiCyanPrimary)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    item {
+                                        OutlinedButton(
                                             onClick = {
                                                 try {
                                                     val ankiTxt = buildAnkiDroidTxt(allWords)
@@ -321,17 +459,22 @@ fun MyWordsScreen(
                                                     onShowMessage("Không xuất được file AnkiDroid lúc này. Vui lòng thử lại.")
                                                 }
                                             },
-                                            colors = ButtonDefaults.buttonColors(containerColor = SuomiCyanPrimary),
+                                            border = BorderStroke(1.dp, SuomiCyanPrimary),
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .heightIn(min = 48.dp)
                                                 .testTag("export_ankidroid_button")
                                         ) {
-                                            Icon(Icons.Filled.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Icon(
+                                                Icons.Filled.FileDownload,
+                                                contentDescription = null,
+                                                tint = SuomiCyanPrimary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text(
                                                 text = "Xuất .txt AnkiDroid (${allWords.size} từ)",
-                                                color = MaterialTheme.colorScheme.onPrimary,
+                                                color = SuomiCyanPrimary,
                                                 fontWeight = FontWeight.Bold
                                             )
                                         }
@@ -396,10 +539,30 @@ fun MyWordsScreen(
         }
     }
 
+    if (showQuickImportDialog) {
+        VocabQuickImportDialog(
+            rawInput = quickImportText,
+            pickedFileName = pickedTxtName,
+            importState = vocabImportState,
+            onInputChange = { quickImportText = it },
+            onPickTxtFile = launchTxtPicker,
+            onSubmitImport = {
+                onImportWordsWithAi(quickImportText) {
+                    quickImportText = ""
+                    pickedTxtName = null
+                    showQuickImportDialog = false
+                }
+            },
+            onCancelImport = onCancelVocabImport,
+            onDismiss = { showQuickImportDialog = false }
+        )
+    }
+
     if (showAddDialog) {
         WordEditorDialog(
             title = "💎 Thêm từ mới vào Rương",
             initialWord = null,
+            onAutoFillWithAi = onAutoFillWordWithAi,
             onDismiss = { showAddDialog = false },
             onSave = { fi, vi, type, forms, spoken, ex, notes ->
                 onAddWord(fi, vi, type, forms, spoken, ex, notes)
@@ -412,6 +575,7 @@ fun MyWordsScreen(
         WordEditorDialog(
             title = "Chỉnh sửa từ vựng",
             initialWord = target,
+            onAutoFillWithAi = onAutoFillWordWithAi,
             onDismiss = { editingWord = null },
             onSave = { fi, vi, type, forms, spoken, ex, notes ->
                 onUpdateWord(target.id, fi, vi, type, forms, spoken, ex, notes)
@@ -436,6 +600,8 @@ private fun buildAnkiDroidTxt(words: List<SavedWord>): String {
 
 @Composable
 private fun EmptyWordsState(
+    onQuickImportClick: () -> Unit,
+    onPickTxtClick: () -> Unit,
     onAddClick: () -> Unit,
     onGoComic: () -> Unit
 ) {
@@ -465,25 +631,51 @@ private fun EmptyWordsState(
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "Hãy bấm lưu từ khi mổ xẻ bài đọc ở tab Đọc, hoặc thêm từ mới tại đây để ôn Flashcard 4 mức độ và tạo truyện tranh Mèo Lumi!",
+            text = "Nhập danh sách từ tiếng Phần Lan hoặc chọn file .txt để AI tự dịch & tạo ví dụ ngay, hoặc lưu từ khi mổ xẻ bài báo ở tab Đọc!",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
         Spacer(modifier = Modifier.height(16.dp))
         Button(
-            onClick = onAddClick,
+            onClick = onQuickImportClick,
+            colors = ButtonDefaults.buttonColors(containerColor = SuomiVioletAi),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("empty_quick_import_button")
+        ) {
+            Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Nhập từ nhanh (AI tự dịch & tạo ví dụ)", color = Color.White, fontWeight = FontWeight.Bold)
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Button(
+            onClick = onPickTxtClick,
             colors = ButtonDefaults.buttonColors(containerColor = VoxelGrassDark),
             modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("empty_import_txt_button")
+        ) {
+            Icon(Icons.Filled.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Nhập từ file .txt", color = Color.White, fontWeight = FontWeight.Bold)
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = onAddClick,
+            modifier = Modifier
+                .fillMaxWidth()
                 .heightIn(min = 48.dp)
                 .testTag("empty_add_word_button")
         ) {
             Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(modifier = Modifier.width(6.dp))
-            Text("Thêm từ đầu tiên", color = Color.White, fontWeight = FontWeight.Bold)
+            Text("Thêm thủ công 1 từ")
         }
         Spacer(modifier = Modifier.height(8.dp))
-        OutlinedButton(onClick = onGoComic, modifier = Modifier.heightIn(min = 48.dp)) {
+        TextButton(onClick = onGoComic, modifier = Modifier.heightIn(min = 48.dp)) {
             Text("Thử tạo Truyện tranh Mèo Lumi ngay")
         }
     }
@@ -603,9 +795,11 @@ private fun SavedWordCard(
 private fun WordEditorDialog(
     title: String,
     initialWord: SavedWord?,
+    onAutoFillWithAi: suspend (String) -> Result<EnrichedWordDraft>,
     onDismiss: () -> Unit,
     onSave: (String, String, String, String, String, String, String) -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var finnish by remember(initialWord) { mutableStateOf(initialWord?.finnish.orEmpty()) }
     var vietnamese by remember(initialWord) { mutableStateOf(initialWord?.vietnamese.orEmpty()) }
     var wordType by remember(initialWord) { mutableStateOf(initialWord?.wordType.orEmpty()) }
@@ -613,6 +807,8 @@ private fun WordEditorDialog(
     var spokenForm by remember(initialWord) { mutableStateOf(initialWord?.spokenForm.orEmpty()) }
     var exampleSentence by remember(initialWord) { mutableStateOf(initialWord?.exampleSentence.orEmpty()) }
     var notes by remember(initialWord) { mutableStateOf(initialWord?.notes.orEmpty()) }
+    var isAutoFilling by remember { mutableStateOf(false) }
+    var autoFillError by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -624,11 +820,64 @@ private fun WordEditorDialog(
             ) {
                 OutlinedTextField(
                     value = finnish,
-                    onValueChange = { finnish = it },
+                    onValueChange = {
+                        finnish = it
+                        autoFillError = null
+                    },
                     label = { Text("Tiếng Phần Lan *") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("word_dialog_finnish")
                 )
+                Button(
+                    onClick = {
+                        if (isAutoFilling || finnish.isBlank()) return@Button
+                        scope.launch {
+                            isAutoFilling = true
+                            autoFillError = null
+                            onAutoFillWithAi(finnish)
+                                .onSuccess { draft ->
+                                    if (draft.finnish.isNotBlank()) finnish = draft.finnish
+                                    vietnamese = draft.vietnamese
+                                    wordType = draft.wordType
+                                    keyForms = draft.keyForms
+                                    spokenForm = draft.spokenForm
+                                    exampleSentence = draft.exampleSentence
+                                    notes = draft.notes
+                                }
+                                .onFailure { err ->
+                                    autoFillError = err.message ?: "AI chưa dịch được từ này. Hãy thử lại."
+                                }
+                            isAutoFilling = false
+                        }
+                    },
+                    enabled = !isAutoFilling && finnish.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = SuomiVioletAi),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("word_dialog_ai_autofill_button")
+                ) {
+                    if (isAutoFilling) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("AI đang dịch & tạo ví dụ...", color = Color.White)
+                    } else {
+                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("AI tự dịch, chia biến cách & tạo ví dụ", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (!autoFillError.isNullOrBlank()) {
+                    Text(
+                        text = autoFillError.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
                 OutlinedTextField(
                     value = vietnamese,
                     onValueChange = { vietnamese = it },
@@ -678,7 +927,7 @@ private fun WordEditorDialog(
                         )
                     }
                 },
-                enabled = finnish.isNotBlank() && vietnamese.isNotBlank(),
+                enabled = !isAutoFilling && finnish.isNotBlank() && vietnamese.isNotBlank(),
                 modifier = Modifier.testTag("word_dialog_save_button")
             ) {
                 Text("Lưu")

@@ -8,11 +8,15 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.ArticleFetcher
 import com.example.data.ComicStoryService
 import com.example.data.DeepArticleAnalyzerService
+import com.example.data.EnrichedWordDraft
 import com.example.data.FirestoreRepository
 import com.example.data.GeminiTutorService
 import com.example.data.LocalComicStore
 import com.example.data.LocalSrsSnapshot
 import com.example.data.LocalSrsStore
+import com.example.data.RawVocabImportEntry
+import com.example.data.VocabImportParser
+import com.example.data.VocabImportUiState
 import com.example.data.currentLocalDateKey
 import com.example.data.currentLocalDayStartMs
 import com.example.data.splitFinnishSentences
@@ -219,6 +223,11 @@ class SuomiVietViewModel(
 
     private val _comicError = MutableStateFlow<String?>(null)
     val comicError: StateFlow<String?> = _comicError.asStateFlow()
+
+    // --- Quick Vocab & .txt AI Auto-Import State ---
+    private val _vocabImportState = MutableStateFlow(VocabImportUiState())
+    val vocabImportState: StateFlow<VocabImportUiState> = _vocabImportState.asStateFlow()
+    private var vocabImportJob: Job? = null
 
     // --- AI Coach Chat State ---
     private val chatHistory = mutableListOf<Content>()
@@ -958,6 +967,166 @@ class SuomiVietViewModel(
             } finally {
                 inFlightSaveKeys.remove(normKey)
             }
+        }
+    }
+
+    fun cancelVocabImport() {
+        vocabImportJob?.cancel()
+        _vocabImportState.value = VocabImportUiState()
+        _snackbarMessage.tryEmit("Đã dừng nhập từ.")
+    }
+
+    /**
+     * Parses a user-typed word list or `.txt` file content, deduplicates against existing Rương từ,
+     * lets AI translate & generate key forms + natural examples + grammar tips in clean batches of 10,
+     * and saves every enriched word directly to Firestore.
+     */
+    fun importWordsWithAi(rawText: String, onDoneSuccess: () -> Unit = {}) {
+        if (_vocabImportState.value.isImporting) return
+        val parsed = VocabImportParser.parse(rawText)
+        if (parsed.isEmpty()) {
+            _vocabImportState.value = VocabImportUiState(
+                isImporting = false,
+                errorMessage = "Không tìm thấy từ tiếng Phần Lan hợp lệ. Hãy nhập mỗi dòng 1 từ hoặc cách nhau bởi dấu phẩy."
+            )
+            return
+        }
+
+        val existingKeys = ((wordsState.value as? DataUiState.Success<List<SavedWord>>)?.data.orEmpty())
+            .map { it.finnish.trim().lowercase() }
+            .toMutableSet()
+
+        val freshEntries = mutableListOf<RawVocabImportEntry>()
+        var skippedDuplicates = 0
+        for (entry in parsed) {
+            if (entry.finnish.lowercase() in existingKeys) {
+                skippedDuplicates++
+            } else {
+                freshEntries.add(entry)
+            }
+        }
+
+        if (freshEntries.isEmpty()) {
+            _vocabImportState.value = VocabImportUiState()
+            _snackbarMessage.tryEmit("Tất cả $skippedDuplicates từ đều đã có sẵn trong Rương từ!")
+            onDoneSuccess()
+            return
+        }
+
+        vocabImportJob?.cancel()
+        vocabImportJob = viewModelScope.launch {
+            val total = freshEntries.size
+            val chunks = freshEntries.chunked(10)
+            var savedCount = 0
+            var failedChunks = 0
+            var lastErrMsg: String? = null
+            var processed = 0
+
+            _vocabImportState.value = VocabImportUiState(
+                isImporting = true,
+                progressText = "✨ AI đang dịch & tạo ví dụ cho $total từ...",
+                errorMessage = null
+            )
+
+            try {
+                for (chunk in chunks) {
+                    val startNum = processed + 1
+                    val endNum = (processed + chunk.size).coerceAtMost(total)
+                    _vocabImportState.value = VocabImportUiState(
+                        isImporting = true,
+                        progressText = "✨ AI đang dịch & tạo ví dụ (từ $startNum–$endNum / $total)...",
+                        errorMessage = null
+                    )
+
+                    try {
+                        val drafts = comicStoryService.enrichVocabularyBatch(
+                            entries = chunk,
+                            level = activeLevel.value
+                        )
+                        for (draft in drafts) {
+                            val norm = draft.finnish.trim().lowercase()
+                            if (norm.isEmpty() || !existingKeys.add(norm)) continue
+                            val addRes = firestoreRepository.addWord(
+                                userId = currentUserId,
+                                finnish = draft.finnish,
+                                vietnamese = draft.vietnamese,
+                                wordType = draft.wordType,
+                                keyForms = draft.keyForms,
+                                spokenForm = draft.spokenForm,
+                                exampleSentence = draft.exampleSentence,
+                                notes = draft.notes
+                            )
+                            if (addRes.isSuccess) {
+                                savedCount++
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        failedChunks++
+                        lastErrMsg = FriendlyErrorMapper.toVietnameseMessage(
+                            e,
+                            "AI tạm trục trặc khi dịch nhóm từ $startNum–$endNum."
+                        )
+                        Log.w(TAG, "Vocab import chunk $startNum-$endNum failed", e)
+                    }
+                    processed += chunk.size
+                    if (processed < total) {
+                        delay(350L)
+                    }
+                }
+
+                if (savedCount > 0) {
+                    awardXp((savedCount * 5).coerceAtMost(100))
+                    val dupNote = if (skippedDuplicates > 0) " · bỏ qua $skippedDuplicates từ trùng" else ""
+                    val failNote = if (failedChunks > 0) " · $failedChunks nhóm lỗi" else ""
+                    _snackbarMessage.tryEmit("✅ Đã thêm & AI dịch xong $savedCount từ$dupNote$failNote!")
+                    _vocabImportState.value = VocabImportUiState(
+                        isImporting = false,
+                        progressText = "",
+                        errorMessage = if (failedChunks > 0) lastErrMsg else null
+                    )
+                    if (failedChunks == 0) {
+                        onDoneSuccess()
+                    }
+                } else {
+                    _vocabImportState.value = VocabImportUiState(
+                        isImporting = false,
+                        progressText = "",
+                        errorMessage = lastErrMsg ?: "Không thể dịch & lưu danh sách từ lúc này. Hãy bấm Thử lại."
+                    )
+                }
+            } catch (e: CancellationException) {
+                _vocabImportState.value = VocabImportUiState()
+                throw e
+            }
+        }
+    }
+
+    /**
+     * One-tap AI auto-fill for a single Finnish word inside the manual WordEditorDialog.
+     */
+    suspend fun autoFillSingleWordWithAi(finnish: String): Result<EnrichedWordDraft> {
+        val clean = finnish.trim()
+        if (clean.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Vui lòng nhập từ tiếng Phần Lan trước."))
+        }
+        return try {
+            val drafts = comicStoryService.enrichVocabularyBatch(
+                entries = listOf(RawVocabImportEntry(finnish = clean)),
+                level = activeLevel.value
+            )
+            val first = drafts.firstOrNull()
+                ?: return Result.failure(IllegalStateException("AI chưa trả về dữ liệu cho từ này. Hãy thử lại."))
+            Result.success(first)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(
+                IllegalStateException(
+                    FriendlyErrorMapper.toVietnameseMessage(e, "Không dịch được từ này lúc này. Hãy thử lại.")
+                )
+            )
         }
     }
 

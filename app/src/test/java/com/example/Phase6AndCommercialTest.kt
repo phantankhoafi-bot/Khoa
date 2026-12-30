@@ -544,4 +544,33 @@ class Phase6AndCommercialTest {
         assertEquals(2, com.example.model.BatchAnalysisMode.STABLE_2.concurrency)
         assertEquals(3, com.example.model.BatchAnalysisMode.FAST_3.concurrency)
     }
+
+    @Test
+    fun vocabImportParserHandlesPlainListsAnkiTxtAndPairs() {
+        val sampleTxt = """
+            # Danh sách từ ôn thi YKI
+            1. revontuli
+            - ystävä
+            kauppa, kahvila; kirjasto
+            talo - ngôi nhà
+            kirja: quyển sách
+            puhua	nói chuyện<br>Biến cách: puhun
+            Revontuli
+        """.trimIndent()
+
+        val entries = com.example.data.VocabImportParser.parse(sampleTxt)
+        assertEquals(8, entries.size)
+        assertEquals("revontuli", entries[0].finnish)
+        assertEquals("", entries[0].vietnameseHint)
+        assertEquals("ystävä", entries[1].finnish)
+        assertEquals("kauppa", entries[2].finnish)
+        assertEquals("kahvila", entries[3].finnish)
+        assertEquals("kirjasto", entries[4].finnish)
+        assertEquals("talo", entries[5].finnish)
+        assertEquals("ngôi nhà", entries[5].vietnameseHint)
+        assertEquals("kirja", entries[6].finnish)
+        assertEquals("quyển sách", entries[6].vietnameseHint)
+        assertEquals("puhua", entries[7].finnish)
+        assertTrue(entries[7].vietnameseHint.contains("nói chuyện"))
+    }
 }

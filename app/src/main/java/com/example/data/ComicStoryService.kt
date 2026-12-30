@@ -101,6 +101,25 @@ class ComicStoryService(
         )
     )
 
+    private val vocabEnrichSchema: Schema = Schema.obj(
+        properties = mapOf(
+            "words" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "finnish" to Schema.string(description = "Từ tiếng Phần Lan ở dạng gốc chuẩn từ điển (perusmuoto) hoặc giữ nguyên cụm từ người dùng nhập."),
+                        "vietnamese" to Schema.string(description = "Nghĩa tiếng Việt tự nhiên, ngắn gọn, chính xác."),
+                        "wordType" to Schema.string(description = "Loại từ ngắn gọn bằng tiếng Việt (vd: Danh từ, Động từ, Tính từ, Trạng từ, Cụm từ)."),
+                        "keyForms" to Schema.string(description = "Các dạng biến cách/chia chính ngắn gọn (vd: 'revontulet · Genetiivi: revontulen · Partitiivi: revontulta' hoặc 'puhua (Loại 1) · puhun · puhuin')."),
+                        "spokenForm" to Schema.string(description = "Dạng văn nói puhekieli phổ biến nếu có, không có để chuỗi rỗng."),
+                        "exampleSentence" to Schema.string(description = "1 câu ví dụ tiếng Phần Lan tự nhiên đời sống kèm nghĩa tiếng Việt trong ngoặc, vd: 'Revontulet valaisevat taivasta. (Cực quang thắp sáng bầu trời.)'."),
+                        "notes" to Schema.string(description = "Mẹo ngữ pháp ngắn 1 câu (K-P-T, rektio, cách dùng) nếu có.")
+                    )
+                ),
+                description = "Danh sách đầy đủ tất cả từ người dùng nhập, không bỏ sót từ nào."
+            )
+        )
+    )
+
     private fun buildScriptModel(modelName: String, level: ThinkingLevel): GenerativeModel =
         Firebase.ai.generativeModel(
             modelName = modelName,
@@ -153,6 +172,27 @@ class ComicStoryService(
             }
         )
     }
+
+    private fun buildVocabEnrichModel(modelName: String, level: ThinkingLevel): GenerativeModel =
+        Firebase.ai.generativeModel(
+            modelName = modelName,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = vocabEnrichSchema
+                maxOutputTokens = 6144
+                thinkingConfig = thinkingConfig { thinkingLevel = level }
+            },
+            systemInstruction = content {
+                text(
+                    "Bạn là từ điển & gia sư tiếng Phần Lan cho người Việt. " +
+                        "Dịch chuẩn xác, ghi dạng biến cách/chia động từ ngắn gọn, tạo 1 câu ví dụ tự nhiên đúng trình độ CEFR kèm nghĩa tiếng Việt, và mẹo K-P-T/rektio ngắn gọn. " +
+                        "KHÔNG bỏ sót từ nào trong danh sách."
+                )
+            }
+        )
+
+    private val primaryVocabEnrichModel by lazy { buildVocabEnrichModel(TEXT_PRIMARY_MODEL, ThinkingLevel.MINIMAL) }
+    private val fallbackVocabEnrichModel by lazy { buildVocabEnrichModel(TEXT_FALLBACK_MODEL, ThinkingLevel.LOW) }
 
     private fun isTransient(e: Throwable): Boolean {
         val msg = e.message.orEmpty().lowercase()
@@ -475,4 +515,122 @@ class ComicStoryService(
             focusPoints = points
         )
     }
+
+    /**
+     * AI auto-translates and enriches a batch of Finnish words (typed manually or imported from `.txt`)
+     * with Vietnamese meaning, wordType, keyForms, spokenForm, exampleSentence, and grammar notes.
+     * Routes to OpenRouter BYOK when enabled for other features, otherwise Firebase AI Logic Gemini.
+     */
+    suspend fun enrichVocabularyBatch(
+        entries: List<RawVocabImportEntry>,
+        level: CefrLevel
+    ): List<EnrichedWordDraft> {
+        if (entries.isEmpty()) return emptyList()
+
+        val numberedList = entries.mapIndexed { idx, entry ->
+            if (entry.vietnameseHint.isNotBlank()) {
+                "${idx + 1}. ${entry.finnish} (gợi ý nghĩa: ${entry.vietnameseHint})"
+            } else {
+                "${idx + 1}. ${entry.finnish}"
+            }
+        }.joinToString("\n")
+
+        val prompt = """
+            Trình độ học viên: ${level.code} (${level.titleVi}).
+            Hãy dịch và hoàn thiện thẻ từ vựng cho TẤT CẢ ${entries.size} từ/cụm tiếng Phần Lan sau (không bỏ sót từ nào, mỗi trường ngắn gọn súc tích):
+            $numberedList
+
+            Yêu cầu cho từng từ:
+            - finnish: dạng gốc chuẩn từ điển (perusmuoto) hoặc giữ đúng cụm từ nếu là cụm cố định.
+            - vietnamese: nghĩa tiếng Việt chuẩn, dễ hiểu (ưu tiên giữ đúng ý nếu người dùng có gợi ý nghĩa).
+            - wordType: Danh từ / Động từ / Tính từ / Trạng từ / Cụm từ...
+            - keyForms: các dạng biến cách cốt lõi (vd danh từ: Genetiivi · Partitiivi · Số nhiều; động từ: Loại động từ · ngôi 1 hiện tại · quá khứ).
+            - spokenForm: dạng puhekieli phổ biến nếu có, không thì để "".
+            - exampleSentence: 1 câu ví dụ tiếng Phần Lan tự nhiên kèm dịch tiếng Việt trong ngoặc.
+            - notes: 1 mẹo ngắn gọn về K-P-T / rektio / cách dùng (hoặc "").
+        """.trimIndent()
+
+        val jsonStr = if (openRouterClient?.isEnabledForOtherFeatures() == true) {
+            openRouterClient.completeJson(
+                systemPrompt = "Bạn là từ điển & gia sư tiếng Phần Lan cho người Việt. Dịch chính xác, ngắn gọn, đầy đủ ví dụ và biến cách.",
+                userPrompt = """
+                    $prompt
+
+                    Trả về ĐÚNG 1 JSON object theo cấu trúc:
+                    {
+                      "words": [
+                        {
+                          "finnish": "revontuli",
+                          "vietnamese": "cực quang",
+                          "wordType": "Danh từ",
+                          "keyForms": "revontulet (số nhiều) · Genetiivi: revontulen · Partitiivi: revontulta",
+                          "spokenForm": "",
+                          "exampleSentence": "Revontulet valaisevat talvitaivasta. (Cực quang thắp sáng bầu trời mùa đông.)",
+                          "notes": "Thường dùng ở số nhiều 'revontulet'."
+                        }
+                      ]
+                    }
+                """.trimIndent(),
+                maxTokens = 6144,
+                timeoutMs = 65_000L
+            )
+        } else {
+            try {
+                withTimeout(45_000L) {
+                    val sb = StringBuilder()
+                    primaryVocabEnrichModel.generateContentStream(prompt).collect { chunk ->
+                        sb.append(chunk.text.orEmpty())
+                    }
+                    val s = sb.toString()
+                    JSONObject(s)
+                    s
+                }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                streamFallbackVocabEnrich(prompt)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (!isTransient(e)) throw e
+                Log.w(TAG, "Primary vocab enrich failed transiently, switching to fallback", e)
+                streamFallbackVocabEnrich(prompt)
+            }
+        }
+
+        val json = JSONObject(jsonStr)
+        val arr = json.optJSONArray("words")
+        val enriched = mutableListOf<EnrichedWordDraft>()
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val fi = obj.optString("finnish", "").trim()
+                val vi = obj.optString("vietnamese", "").trim()
+                if (fi.isNotEmpty() && vi.isNotEmpty()) {
+                    enriched.add(
+                        EnrichedWordDraft(
+                            finnish = fi,
+                            vietnamese = vi,
+                            wordType = obj.optString("wordType", "").trim(),
+                            keyForms = obj.optString("keyForms", "").trim(),
+                            spokenForm = obj.optString("spokenForm", "").trim(),
+                            exampleSentence = obj.optString("exampleSentence", "").trim(),
+                            notes = obj.optString("notes", "").trim()
+                        )
+                    )
+                }
+            }
+        }
+        return enriched
+    }
+
+    private suspend fun streamFallbackVocabEnrich(prompt: String): String =
+        withTimeout(45_000L) {
+            val sb = StringBuilder()
+            fallbackVocabEnrichModel.generateContentStream(prompt).collect { chunk ->
+                sb.append(chunk.text.orEmpty())
+            }
+            val s = sb.toString()
+            JSONObject(s)
+            s
+        }
 }
