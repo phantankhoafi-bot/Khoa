@@ -253,3 +253,97 @@ test("SavedWord validation rejects bad payloads, extra keys, future timestamps, 
   );
   await assertFails(bobWordsCol.doc("bob_word").delete());
 });
+
+// --- SHARED AI CACHE TESTS ---
+
+function validSharedCachePayload(uid, kind = "sentence_analysis", now = new Date(Date.now() - 2000)) {
+  return {
+    kind,
+    payloadJson: JSON.stringify({ naturalTranslationVi: "Không quân đã bắn hạ..." }),
+    levelCode: "B1",
+    createdBy: uid,
+    createdAt: now,
+  };
+}
+
+test("Shared AI cache denies unauthenticated read/write and prevents listing", async () => {
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const cacheKey = "sentence_analysis_abc123def456";
+  await assertFails(unauthDb.collection("shared_ai_cache").doc(cacheKey).get());
+  await assertFails(
+    unauthDb
+      .collection("shared_ai_cache")
+      .doc(cacheKey)
+      .set(validSharedCachePayload(ALICE_UID))
+  );
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  await assertFails(aliceDb.collection("shared_ai_cache").get());
+});
+
+test("Shared AI cache allows signed-in create & cross-user get, but blocks update and delete", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const cacheKey = "youtube_chunk_dQw4w9WgXcQ_0";
+
+  // Alice creates a cache entry
+  await assertSucceeds(
+    aliceDb
+      .collection("shared_ai_cache")
+      .doc(cacheKey)
+      .set(validSharedCachePayload(ALICE_UID, "youtube_chunk"))
+  );
+
+  // Alice and Bob can both read it (0 AI call reuse)
+  await assertSucceeds(aliceDb.collection("shared_ai_cache").doc(cacheKey).get());
+  await assertSucceeds(bobDb.collection("shared_ai_cache").doc(cacheKey).get());
+
+  // Neither Bob nor Alice can overwrite/poison or delete it
+  await assertFails(
+    bobDb.collection("shared_ai_cache").doc(cacheKey).update({ payloadJson: "{\"poison\":true}" })
+  );
+  await assertFails(
+    aliceDb.collection("shared_ai_cache").doc(cacheKey).update({ payloadJson: "{\"edited\":true}" })
+  );
+  await assertFails(bobDb.collection("shared_ai_cache").doc(cacheKey).delete());
+  await assertFails(aliceDb.collection("shared_ai_cache").doc(cacheKey).delete());
+});
+
+test("Shared AI cache rejects spoofed owner, unknown kind, extra fields, oversized payload, or future timestamp", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const col = aliceDb.collection("shared_ai_cache");
+
+  // Spoofed createdBy
+  await assertFails(
+    col.doc("cache_spoof").set(validSharedCachePayload(BOB_UID))
+  );
+
+  // Unknown kind
+  await assertFails(
+    col.doc("cache_bad_kind").set(validSharedCachePayload(ALICE_UID, "arbitrary_blob"))
+  );
+
+  // Extra unexpected field
+  await assertFails(
+    col.doc("cache_extra").set({
+      ...validSharedCachePayload(ALICE_UID),
+      extra: "nope",
+    })
+  );
+
+  // Oversized payload (> 80000 chars)
+  await assertFails(
+    col.doc("cache_big").set({
+      ...validSharedCachePayload(ALICE_UID),
+      payloadJson: "a".repeat(80005),
+    })
+  );
+
+  // Future timestamp
+  await assertFails(
+    col.doc("cache_future").set(
+      validSharedCachePayload(ALICE_UID, "sentence_analysis", new Date(Date.now() + 60000))
+    )
+  );
+});
+

@@ -1,14 +1,24 @@
 package com.example
 
+import com.example.data.ArticleFetcher
+import com.example.data.DeepArticleAnalyzerService
 import com.example.data.GrammarFormulaBank
+import com.example.data.OpenRouterApiException
+import com.example.data.OpenRouterClient
+import com.example.data.OpenRouterConfig
+import com.example.data.SharedAiCacheKey
 import com.example.model.ComicStyle
 import com.example.model.DailyCardBucket
 import com.example.model.DailyProgressCalculator
 import com.example.model.DailyProgressState
 import com.example.model.DailySrsSummary
+import com.example.model.DeepSentenceAnalysis
+import com.example.model.DeepWordAnalysis
+import com.example.model.GeminiModelOption
 import com.example.model.ORIGINAL_CHARACTER_BIBLE_EN
 import com.example.model.PracticeCategory
 import com.example.model.SavedWord
+import com.example.model.SentenceStructure
 import com.example.model.SrsRating
 import com.example.model.SrsScheduler
 import com.example.model.SrsWordRecord
@@ -20,7 +30,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 
+@RunWith(RobolectricTestRunner::class)
 class Phase6AndCommercialTest {
 
     // -------------------------------------------------------------------------
@@ -344,5 +357,155 @@ class Phase6AndCommercialTest {
         )
         assertTrue(msg.contains("Play Integrity"))
         assertFalse("Must never ask end users to copy a manual App Check token", msg.contains("chép mã"))
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Strategy 1 + 2: Shared Cloud AI Cache & Flash-Lite Default Routing
+    // -------------------------------------------------------------------------
+    @Test
+    fun sharedCacheKeysAreDeterministicNormalizedAndRuleCompliant() {
+        val firestoreIdRegex = Regex("^[a-zA-Z0-9_\\-]+$")
+
+        val k1 = SharedAiCacheKey.forSentenceAnalysis("  Minä   asun Suomessa. ", "b1", deepVerified = false)
+        val k2 = SharedAiCacheKey.forSentenceAnalysis("minä asun suomessa.", "B1", deepVerified = false)
+        val kDeep = SharedAiCacheKey.forSentenceAnalysis("minä asun suomessa.", "B1", deepVerified = true)
+        val kLevelA2 = SharedAiCacheKey.forSentenceAnalysis("minä asun suomessa.", "A2", deepVerified = false)
+        val kYt0 = SharedAiCacheKey.forYouTubeChunk("dQw4w9WgXcQ", 0)
+        val kYt1 = SharedAiCacheKey.forYouTubeChunk("dQw4w9WgXcQ", 1)
+        val kSlot0 = SharedAiCacheKey.forListenDialogue("cafe", "B1", 0)
+        val kSlot1 = SharedAiCacheKey.forListenDialogue("cafe", "B1", 1)
+
+        assertEquals("Normalized sentence keys must match", k1, k2)
+        assertFalse("Fast and deep keys must stay distinct", k1 == kDeep)
+        assertFalse("Different CEFR levels must stay distinct", k1 == kLevelA2)
+        assertFalse("Different YouTube chunks must stay distinct", kYt0 == kYt1)
+        assertFalse("Different pool slots must stay distinct", kSlot0 == kSlot1)
+
+        listOf(k1, kDeep, kLevelA2, kYt0, kYt1, kSlot0, kSlot1).forEach { key ->
+            assertTrue("Key '$key' must be <= 128 chars", key.length in 1..128)
+            assertTrue("Key '$key' must match Firestore isValidId regex", firestoreIdRegex.matches(key))
+        }
+    }
+
+    @Test
+    fun defaultGeminiModelIsFlashLiteForCostOptimization() {
+        assertEquals(GeminiModelOption.FLASH_LITE, GeminiModelOption.fromId(null))
+        assertEquals(GeminiModelOption.fromId("unknown_id"), GeminiModelOption.FLASH_LITE)
+        assertEquals("gemini-3.5-flash-lite", GeminiModelOption.FLASH_LITE.modelName)
+    }
+
+    @Test
+    fun cachedSentenceAnalysisJsonRoundTripsCleanly() {
+        val sample = DeepSentenceAnalysis(
+            originalSentence = "Minä asun Suomessa.",
+            naturalTranslationVi = "Tôi sống ở Phần Lan.",
+            literalChunks = emptyList(),
+            structure = SentenceStructure(
+                sentenceType = "Câu đơn hiện tại",
+                clauses = listOf("Minä asun Suomessa"),
+                subject = "Minä",
+                verbChain = "asun",
+                obj = "",
+                adverbials = "Suomessa"
+            ),
+            wordLinks = emptyList(),
+            words = listOf(
+                DeepWordAnalysis(
+                    index = 0,
+                    wordInSentence = "Suomessa",
+                    baseForm = "Suomi",
+                    wordType = "Danh từ riêng",
+                    stem = "Suome-",
+                    endings = listOf("-ssa"),
+                    grammarForm = "Inessiivi số ít (-ssa)",
+                    consonantGradation = "Không",
+                    causedByWord = "asua",
+                    whyUsedHere = "Chỉ vị trí ở bên trong quốc gia.",
+                    contrastiveMeaning = "",
+                    similarExample = "Asun Helsingissä. (Tôi sống ở Helsinki.)",
+                    vietnameseGloss = "ở Phần Lan",
+                    uncertain = false
+                )
+            ),
+            grammarPoints = emptyList(),
+            verifiedBySecondPass = false,
+            verificationNoteVi = "Flash-Lite",
+            correctionsFromSecondPass = emptyList(),
+            hasDoubt = false,
+            modelUsedLabel = "Gemini 3.5 Flash-Lite"
+        )
+
+        val serialized = DeepArticleAnalyzerService.serializeAnalysisForCache(sample)
+        val restored = DeepArticleAnalyzerService.parseCachedAnalysisJson(sample.originalSentence, serialized)
+
+        assertEquals(sample.naturalTranslationVi, restored.naturalTranslationVi)
+        assertEquals(sample.structure.subject, restored.structure.subject)
+        assertEquals(1, restored.words.size)
+        assertEquals("Suomi", restored.words.first().baseForm)
+        assertEquals(listOf("-ssa"), restored.words.first().endings)
+        assertTrue(restored.modelUsedLabel.contains("Bộ nhớ chung"))
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. OpenRouter BYOK & Smart Article URL Normalization
+    // -------------------------------------------------------------------------
+    @Test
+    fun openRouterConfigSanitizesKeyAndRespectsRoutingSwitches() {
+        val empty = OpenRouterConfig(apiKey = "   \n\r\t ")
+        assertFalse(empty.hasKey)
+        assertFalse(empty.shouldUseForArticleAnalysis())
+        assertFalse(empty.shouldUseForOtherFeatures())
+
+        val configured = OpenRouterConfig(
+            apiKey = "  sk-or-v1-test12345\r\n",
+            modelId = "deepseek/deepseek-chat-v3-0324",
+            enabledForArticleAnalysis = true,
+            enabledForOtherFeatures = false
+        )
+        assertEquals("sk-or-v1-test12345", configured.sanitizedApiKey)
+        assertTrue(configured.shouldUseForArticleAnalysis())
+        assertFalse(configured.shouldUseForOtherFeatures())
+        assertEquals("deepseek-chat-v3-0324", configured.shortModelLabel)
+    }
+
+    @Test
+    fun openRouterClientExtractsCleanJsonFromCodeFencesAndProse() {
+        val fenced = "```json\n{\"naturalTranslationVi\":\"Xin chào\",\"words\":[]}\n```"
+        assertEquals(
+            "{\"naturalTranslationVi\":\"Xin chào\",\"words\":[]}",
+            OpenRouterClient.extractJsonObject(fenced)
+        )
+
+        val withPreamble = "Here is the JSON:\n{\"ok\":true}\nHope this helps!"
+        assertEquals("{\"ok\":true}", OpenRouterClient.extractJsonObject(withPreamble))
+
+        val responseJson = """
+            {"choices":[{"message":{"role":"assistant","content":"{\"ok\":true}"}}]}
+        """.trimIndent()
+        assertEquals("{\"ok\":true}", OpenRouterClient.parseChoiceContent(responseJson))
+    }
+
+    @Test
+    fun openRouterApiExceptionPassesFriendlyVietnameseMessageThroughMapper() {
+        val err = OpenRouterApiException(402, "OpenRouter: Tài khoản đã hết credit/số dư (402).")
+        assertEquals(err.message, FriendlyErrorMapper.toVietnameseMessage(err))
+    }
+
+    @Test
+    fun articleFetcherExtractsDirtyPastedUrlAndBlocksPrivateHosts() {
+        // Real screenshot case: user accidentally pasted quotes + trailing word
+        assertEquals(
+            "https://yle.fi/a/74-20262053",
+            ArticleFetcher.normalizeUrl("'yle.fi/a/74-20262053 ủa")
+        )
+        assertEquals(
+            "https://yle.fi/a/74-20262053",
+            ArticleFetcher.normalizeUrl("https://yle.fi/a/74-20262053")
+        )
+        // SSRF protection: reject private/loopback/metadata hosts
+        assertEquals(null, ArticleFetcher.normalizeUrl("http://localhost:8080/admin"))
+        assertEquals(null, ArticleFetcher.normalizeUrl("http://127.0.0.1/secret"))
+        assertEquals(null, ArticleFetcher.normalizeUrl("http://169.254.169.254/latest/meta-data/"))
+        assertEquals(null, ArticleFetcher.normalizeUrl("http://192.168.1.1/"))
     }
 }

@@ -1,10 +1,26 @@
 package com.example.data
 
+import android.util.Log
+import com.google.firebase.Firebase
+import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ThinkingLevel
+import com.google.firebase.ai.type.content
+import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONObject
+import java.net.URI
 import java.util.concurrent.TimeUnit
+
+private const val TAG_ARTICLE_FETCH = "ArticleFetcher"
+private const val ARTICLE_GEMINI_MODEL = "gemini-3.5-flash-lite"
+private const val ARTICLE_GEMINI_TIMEOUT_MS = 22_000L
 
 data class FetchedArticle(
     val url: String,
@@ -29,6 +45,41 @@ object ArticleFetcher {
     private val paragraphRegex = Regex("<(p|h1|h2|h3)[^>]*>([\\s\\S]*?)</\\1>", RegexOption.IGNORE_CASE)
     private val htmlTagRegex = Regex("<[^>]+>")
     private val multiSpaceRegex = Regex("[ \\t\\r\\f]+")
+    private val urlExtractRegex = Regex("(?:https?://)?(?:[a-zA-Z0-9-]+\\.)+[a-zA-Z]{2,}(?:/[^\\s\"'<>]*)?")
+
+    private val articleExtractSchema: Schema = Schema.obj(
+        properties = mapOf(
+            "title" to Schema.string(description = "Exact Finnish headline/title of the news article."),
+            "paragraphs" to Schema.array(
+                items = Schema.string(description = "One clean Finnish body paragraph verbatim from the article."),
+                description = "Ordered clean Finnish article body paragraphs (exclude navigation, cookies, ads, photo captions, related links, and author boilerplate)."
+            )
+        )
+    )
+
+    private val geminiArticleCleaner by lazy {
+        Firebase.ai.generativeModel(
+            modelName = ARTICLE_GEMINI_MODEL,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = articleExtractSchema
+                maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+            },
+            systemInstruction = content {
+                text(
+                    """
+                    Bạn là bộ lọc bài báo tiếng Phần Lan cho người học ngôn ngữ.
+                    Nhiệm vụ: từ văn bản thô trích xuất từ trang web báo chí Phần Lan (Yle, Selkouutiset, HS, Iltalehti...),
+                    hãy trích ĐÚNG NGUYÊN VĂN tiêu đề (title) và các đoạn nội dung chính của bài báo (paragraphs) bằng tiếng Phần Lan.
+                    QUY TẮC:
+                    - KHÔNG dịch, KHÔNG tóm tắt, KHÔNG viết lại câu tiếng Phần Lan — giữ nguyên văn từng câu để người học mổ xẻ.
+                    - Loại bỏ toàn bộ rác web: menu, cookie/eväste, quảng cáo, chú thích ảnh (Kuva:), bài liên quan (Lue lisää), bình luận.
+                    """.trimIndent()
+                )
+            }
+        )
+    }
 
     suspend fun fetchFromUrl(rawUrl: String): Result<FetchedArticle> = withContext(Dispatchers.IO) {
         val normalized = normalizeUrl(rawUrl)
@@ -60,7 +111,7 @@ object ArticleFetcher {
                     )
                 }
 
-                val title = titleRegex.find(html)?.groupValues?.getOrNull(1)
+                val htmlTitle = titleRegex.find(html)?.groupValues?.getOrNull(1)
                     ?.let { cleanHtmlText(it) }
                     ?.substringBefore(" | ")
                     ?.trim()
@@ -71,7 +122,7 @@ object ArticleFetcher {
                     ?: mainTagRegex.find(cleanedHtml)?.groupValues?.getOrNull(1)
                     ?: cleanedHtml
 
-                val paragraphs = paragraphRegex.findAll(scopeHtml)
+                val regexParagraphs = paragraphRegex.findAll(scopeHtml)
                     .map { cleanHtmlText(it.groupValues[2]) }
                     .filter { p ->
                         p.length >= 25 &&
@@ -84,15 +135,33 @@ object ArticleFetcher {
                     .take(45)
                     .toList()
 
-                if (paragraphs.isEmpty()) {
+                val rawTextForGemini = if (regexParagraphs.isNotEmpty()) {
+                    regexParagraphs.joinToString("\n\n").take(14_000)
+                } else {
+                    cleanHtmlText(scopeHtml).take(14_000)
+                }
+
+                // Use Gemini (Firebase AI Logic) to cleanly isolate real Finnish article headline & body paragraphs
+                val geminiCleaned = extractArticleWithGemini(
+                    url = normalized,
+                    fallbackTitle = htmlTitle,
+                    rawPageText = rawTextForGemini
+                )
+                if (geminiCleaned != null && geminiCleaned.bodyText.isNotBlank()) {
+                    return@withContext Result.success(geminiCleaned)
+                }
+
+                if (regexParagraphs.isEmpty()) {
                     return@withContext Result.failure(
                         IllegalStateException("Không tách được đoạn văn tiếng Phần Lan từ link này (trang có thể tải bằng JavaScript hoặc khóa trả phí). Bạn hãy copy nội dung bài báo rồi dán vào ô bên dưới nhé!")
                     )
                 }
 
-                val body = paragraphs.joinToString("\n\n")
-                Result.success(FetchedArticle(url = normalized, title = title, bodyText = body))
+                val body = regexParagraphs.joinToString("\n\n")
+                Result.success(FetchedArticle(url = normalized, title = htmlTitle, bodyText = body))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             Result.failure(
                 IllegalStateException(
@@ -102,16 +171,83 @@ object ArticleFetcher {
         }
     }
 
-    private fun normalizeUrl(raw: String): String? {
+    private suspend fun extractArticleWithGemini(
+        url: String,
+        fallbackTitle: String,
+        rawPageText: String
+    ): FetchedArticle? {
+        if (rawPageText.length < 40) return null
+        return try {
+            val prompt = """
+                URL: $url
+                Tiêu đề gợi ý: "$fallbackTitle"
+
+                Nội dung thô từ trang web:
+                $rawPageText
+
+                Trích NGUYÊN VĂN tiêu đề và từng đoạn thân bài tiếng Phần Lan sạch (bỏ rác điều hướng, cookie, quảng cáo, bài liên quan).
+            """.trimIndent()
+
+            val jsonStr = withTimeout(ARTICLE_GEMINI_TIMEOUT_MS) {
+                val sb = StringBuilder()
+                geminiArticleCleaner.generateContentStream(prompt).collect { chunk ->
+                    sb.append(chunk.text.orEmpty())
+                }
+                sb.toString()
+            }
+            if (jsonStr.isBlank()) return null
+
+            val json = JSONObject(jsonStr)
+            val title = json.optString("title", fallbackTitle).trim().ifBlank { fallbackTitle }
+            val arr = json.optJSONArray("paragraphs") ?: return null
+            val paragraphs = buildList {
+                for (i in 0 until arr.length()) {
+                    val p = arr.optString(i, "").trim()
+                    if (p.length >= 15) add(p)
+                }
+            }
+            if (paragraphs.isEmpty()) return null
+            FetchedArticle(
+                url = url,
+                title = title,
+                bodyText = paragraphs.joinToString("\n\n")
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.d(TAG_ARTICLE_FETCH, "Gemini article cleaner fallback to direct HTML parse: ${e.message}")
+            null
+        }
+    }
+
+    internal fun normalizeUrl(raw: String): String? {
         val trimmed = raw.trim()
         if (trimmed.isBlank()) return null
+        val extracted = urlExtractRegex.find(trimmed)?.value?.trimEnd('.', ',', ';', ')', ']', '"', '\'')
+            ?: return null
         val withScheme = when {
-            trimmed.startsWith("https://", ignoreCase = true) -> trimmed
-            trimmed.startsWith("http://", ignoreCase = true) -> trimmed
-            "." in trimmed && !trimmed.contains(" ") -> "https://$trimmed"
-            else -> return null
+            extracted.startsWith("https://", ignoreCase = true) -> extracted
+            extracted.startsWith("http://", ignoreCase = true) -> extracted
+            else -> "https://$extracted"
         }
+        val uri = runCatching { URI(withScheme) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase() ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        val host = uri.host?.lowercase() ?: return null
+        if (isPrivateOrLocalHost(host)) return null
         return withScheme
+    }
+
+    private fun isPrivateOrLocalHost(host: String): Boolean {
+        if (host == "localhost" || host.endsWith(".local") || host == "::1") return true
+        if (host.startsWith("127.") || host.startsWith("10.") || host.startsWith("192.168.") || host.startsWith("169.254.") || host == "0.0.0.0") {
+            return true
+        }
+        if (host.startsWith("172.")) {
+            val secondOctet = host.split('.').getOrNull(1)?.toIntOrNull()
+            if (secondOctet != null && secondOctet in 16..31) return true
+        }
+        return false
     }
 
     private fun cleanHtmlText(fragment: String): String {

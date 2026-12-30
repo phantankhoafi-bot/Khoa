@@ -101,6 +101,46 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "SharedAiCacheEntry": {
+      "title": "SharedAiCacheEntry",
+      "description": "Immutable shared AI response cache keyed deterministically so multiple learners reuse verified Finnish analysis, YouTube subtitles, and standard lessons without redundant Gemini API calls.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "sentence_analysis",
+            "youtube_chunk",
+            "word_lookup",
+            "listen_dialogue",
+            "practice_drill",
+            "reading_passage",
+            "translate_drill",
+            "writing_prompt"
+          ],
+          "description": "Type of cached AI payload."
+        },
+        "payloadJson": {
+          "type": "string",
+          "description": "Structured JSON payload returned by Gemini (2-80000 chars)."
+        },
+        "levelCode": {
+          "type": "string",
+          "enum": ["A1", "A2", "B1", "B2", "ALL"],
+          "description": "CEFR level associated with this cached result."
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the learner whose request populated this cache entry."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when cache entry was written (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": ["kind", "payloadJson", "levelCode", "createdBy", "createdAt"]
     }
   },
   "firestore": {
@@ -111,6 +151,10 @@
     "/users/{userId}/words/{wordId}": {
       "schema": { "$ref": "#/entities/SavedWord" },
       "description": "User-scoped vocabulary deck for flashcard review."
+    },
+    "/shared_ai_cache/{cacheKey}": {
+      "schema": { "$ref": "#/entities/SharedAiCacheEntry" },
+      "description": "Authenticated append-only shared AI cache for deduplicating Gemini API calls across learners."
     }
   }
 }

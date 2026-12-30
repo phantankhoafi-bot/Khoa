@@ -54,7 +54,10 @@ private val TRANSIENT_PHRASES = listOf(
     "temporarily"
 )
 
-class DeepArticleAnalyzerService {
+class DeepArticleAnalyzerService(
+    private val sharedCache: SharedAiCacheRepository? = null,
+    private val openRouterClient: OpenRouterClient? = null
+) {
 
     // Focused schema: Natural translation + Section 2 (Sentence Structure) + Section 4 (Concise Word-by-Word)
     private val deepAnalysisSchema: Schema = Schema.obj(
@@ -257,7 +260,94 @@ class DeepArticleAnalyzerService {
         selectedModel: GeminiModelOption,
         onStageChanged: (String) -> Unit
     ): DeepSentenceAnalysis {
-        onStageChanged("Bước 1/2: Đang mổ xẻ (${selectedModel.displayNameVi})...")
+        val useOpenRouter = openRouterClient?.isEnabledForArticleAnalysis() == true
+        val isCostSavingSinglePass = useOpenRouter || selectedModel == GeminiModelOption.FLASH_LITE
+        val deepKey = SharedAiCacheKey.forSentenceAnalysis(sentence, level.code, deepVerified = true)
+        val fastKey = SharedAiCacheKey.forSentenceAnalysis(sentence, level.code, deepVerified = false)
+
+        // Strategy 1: Reuse shared cloud cache (0 API calls!)
+        sharedCache?.let { cache ->
+            val cachedJson = cache.getJson(deepKey)
+                ?: if (isCostSavingSinglePass) cache.getJson(fastKey) else null
+            if (!cachedJson.isNullOrBlank()) {
+                runCatching {
+                    onStageChanged("⚡ Lấy từ bộ nhớ dùng chung (0 lượt AI)...")
+                    return parseCachedAnalysisJson(sentence, cachedJson)
+                }.onFailure {
+                    Log.w(TAG, "Cached sentence analysis malformed; regenerating", it)
+                }
+            }
+        }
+
+        // OpenRouter BYOK path for sentence analysis
+        if (useOpenRouter && openRouterClient != null) {
+            val orModelLabel = "OpenRouter · ${openRouterClient.shortModelLabel()}"
+            onStageChanged("🔑 Đang mổ xẻ qua $orModelLabel...")
+            val openRouterPrompt = """
+                Trình độ học viên: ${level.code} (${level.titleVi}).
+                Mổ xẻ gọn gàng, chính xác câu tiếng Phần Lan sau (KHÔNG bỏ sót từ nào, KHÔNG dài dòng):
+                "$sentence"
+
+                Trả về ĐÚNG cấu trúc JSON sau:
+                {
+                  "naturalTranslationVi": "Dịch tiếng Việt tự nhiên, sát nghĩa",
+                  "structure": {
+                    "sentenceType": "Loại câu ngắn gọn",
+                    "clauses": ["Mệnh đề / cụm chính"],
+                    "subject": "Chủ ngữ",
+                    "verbChain": "Động từ / chuỗi động từ chính",
+                    "obj": "Tân ngữ (hoặc chuỗi rỗng)",
+                    "adverbials": "Trạng ngữ (hoặc chuỗi rỗng)"
+                  },
+                  "words": [
+                    {
+                      "index": 0,
+                      "wordInSentence": "Từ trong câu (bỏ dấu câu cuối)",
+                      "baseForm": "1 từ gốc từ điển duy nhất (perusmuoto)",
+                      "wordType": "Loại từ tiếng Việt ngắn gọn",
+                      "stem": "Thân từ (vartalo)",
+                      "endings": ["-ssa"],
+                      "grammarForm": "Cách / thì / ngôi chính xác (vd: Thì hiện tại (Preesens), Inessiivi số ít (-ssa) — TUYỆT ĐỐI không viết 'Phần trăm')",
+                      "consonantGradation": "Biến đổi K-P-T nếu có, không thì ghi 'Không'",
+                      "causedByWord": "Từ gây ra dạng này (3-8 từ)",
+                      "whyUsedHere": "Lý do dùng dạng này (1 câu ngắn gọn)",
+                      "similarExample": "1 ví dụ ngắn cùng cấu trúc (Phần Lan + Việt)",
+                      "vietnameseGloss": "Nghĩa tiếng Việt ngắn gọn",
+                      "uncertain": false
+                    }
+                  ]
+                }
+            """.trimIndent()
+
+            val orJson = openRouterClient.completeJson(
+                systemPrompt = pass1SystemPrompt,
+                userPrompt = openRouterPrompt,
+                maxTokens = 4096,
+                timeoutMs = 55_000L
+            )
+            val parsed = parsePass1Json(
+                originalSentence = sentence,
+                jsonString = orJson,
+                modelUsedLabel = orModelLabel
+            ).copy(
+                verifiedBySecondPass = false,
+                verificationNoteVi = "🔑 Mổ xẻ bằng $orModelLabel (đã lưu bộ nhớ dùng chung)."
+            )
+            sharedCache?.putJson(
+                cacheKey = fastKey,
+                kind = SharedAiCacheKind.SENTENCE_ANALYSIS,
+                levelCode = level.code,
+                payloadJson = serializeAnalysisForCache(parsed)
+            )
+            return parsed
+        }
+
+        val stageLabel = if (isCostSavingSinglePass) {
+            "Đang mổ xẻ tiết kiệm (${selectedModel.displayNameVi})..."
+        } else {
+            "Bước 1/2: Đang mổ xẻ (${selectedModel.displayNameVi})..."
+        }
+        onStageChanged(stageLabel)
 
         val pass1Primary = buildModel(
             modelName = selectedModel.modelName,
@@ -266,9 +356,12 @@ class DeepArticleAnalyzerService {
             maxTokens = selectedModel.maxOutputTokens.coerceAtLeast(8192),
             instruction = pass1SystemPrompt
         )
+        // If primary is already Flash-Lite, fall back to Hydrogen LOW for resilience; otherwise fall back to Flash-Lite
+        val fallbackName = if (selectedModel == GeminiModelOption.FLASH_LITE) VERIFY_MODEL_NAME else FALLBACK_MODEL_NAME
+        val fallbackThinking = if (selectedModel == GeminiModelOption.FLASH_LITE) ThinkingLevel.LOW else ThinkingLevel.MINIMAL
         val pass1Fallback = buildModel(
-            modelName = FALLBACK_MODEL_NAME,
-            thinkingLevel = ThinkingLevel.MINIMAL,
+            modelName = fallbackName,
+            thinkingLevel = fallbackThinking,
             schema = deepAnalysisSchema,
             maxTokens = 8192,
             instruction = pass1SystemPrompt
@@ -292,16 +385,37 @@ class DeepArticleAnalyzerService {
             prompt = pass1Prompt
         )
 
+        val usedLabel = if (usedFallbackPass1) {
+            if (fallbackName == VERIFY_MODEL_NAME) "Gemini Hydrogen · Dự phòng" else "Gemini 3.5 Flash-Lite"
+        } else {
+            selectedModel.displayNameVi
+        }
+
         val initial = parsePass1Json(
             originalSentence = sentence,
             jsonString = pass1JsonStr,
-            modelUsedLabel = if (usedFallbackPass1) "Gemini 3.5 Flash-Lite" else selectedModel.displayNameVi
+            modelUsedLabel = usedLabel
         )
 
-        // --- PASS 2: Fast independent check ---
+        // Strategy 2: In default Flash-Lite cost-saving mode, skip the second verification call (saves 50%+ API calls)
+        if (isCostSavingSinglePass) {
+            val fastResult = initial.copy(
+                verifiedBySecondPass = false,
+                verificationNoteVi = "Chế độ tiết kiệm Flash-Lite (1 lượt AI · đã lưu bộ nhớ dùng chung)."
+            )
+            sharedCache?.putJson(
+                cacheKey = fastKey,
+                kind = SharedAiCacheKind.SENTENCE_ANALYSIS,
+                levelCode = level.code,
+                payloadJson = serializeAnalysisForCache(fastResult)
+            )
+            return fastResult
+        }
+
+        // --- PASS 2: Independent check for Hydrogen / Deep models ---
         onStageChanged("Bước 2/2: AI kiểm duyệt chéo...")
 
-        return try {
+        val finalResult = try {
             val pass2Primary = buildModel(
                 modelName = VERIFY_MODEL_NAME,
                 thinkingLevel = ThinkingLevel.LOW,
@@ -340,6 +454,14 @@ class DeepArticleAnalyzerService {
                 verificationNoteVi = "Đã mổ xẻ xong (bước kiểm duyệt chéo tạm bỏ qua)."
             )
         }
+
+        sharedCache?.putJson(
+            cacheKey = if (finalResult.verifiedBySecondPass) deepKey else fastKey,
+            kind = SharedAiCacheKind.SENTENCE_ANALYSIS,
+            levelCode = level.code,
+            payloadJson = serializeAnalysisForCache(finalResult)
+        )
+        return finalResult
     }
 
     private fun parsePass1Json(
@@ -472,6 +594,138 @@ class DeepArticleAnalyzerService {
                 val s = optString(i, "").trim()
                 if (s.isNotEmpty()) add(s)
             }
+        }
+    }
+
+    companion object {
+        fun serializeAnalysisForCache(analysis: DeepSentenceAnalysis): String {
+            val root = JSONObject()
+            root.put("naturalTranslationVi", analysis.naturalTranslationVi)
+            root.put("verifiedBySecondPass", analysis.verifiedBySecondPass)
+            root.put("verificationNoteVi", analysis.verificationNoteVi)
+            root.put("hasDoubt", analysis.hasDoubt)
+            root.put("modelUsedLabel", analysis.modelUsedLabel)
+
+            val correctionsArr = JSONArray()
+            analysis.correctionsFromSecondPass.forEach { correctionsArr.put(it) }
+            root.put("correctionsFromSecondPass", correctionsArr)
+
+            val structObj = JSONObject()
+            structObj.put("sentenceType", analysis.structure.sentenceType)
+            val clausesArr = JSONArray()
+            analysis.structure.clauses.forEach { clausesArr.put(it) }
+            structObj.put("clauses", clausesArr)
+            structObj.put("subject", analysis.structure.subject)
+            structObj.put("verbChain", analysis.structure.verbChain)
+            structObj.put("obj", analysis.structure.obj)
+            structObj.put("adverbials", analysis.structure.adverbials)
+            root.put("structure", structObj)
+
+            val wordsArr = JSONArray()
+            analysis.words.forEach { w ->
+                val wObj = JSONObject()
+                wObj.put("index", w.index)
+                wObj.put("wordInSentence", w.wordInSentence)
+                wObj.put("baseForm", w.baseForm)
+                wObj.put("wordType", w.wordType)
+                wObj.put("stem", w.stem)
+                val endArr = JSONArray()
+                w.endings.forEach { endArr.put(it) }
+                wObj.put("endings", endArr)
+                wObj.put("grammarForm", w.grammarForm)
+                wObj.put("consonantGradation", w.consonantGradation)
+                wObj.put("causedByWord", w.causedByWord)
+                wObj.put("whyUsedHere", w.whyUsedHere)
+                wObj.put("similarExample", w.similarExample)
+                wObj.put("vietnameseGloss", w.vietnameseGloss)
+                wObj.put("uncertain", w.uncertain)
+                wordsArr.put(wObj)
+            }
+            root.put("words", wordsArr)
+            return root.toString()
+        }
+
+        fun parseCachedAnalysisJson(
+            originalSentence: String,
+            jsonString: String
+        ): DeepSentenceAnalysis {
+            val json = JSONObject(jsonString)
+            val structObj = json.optJSONObject("structure")
+            val clausesArr = structObj?.optJSONArray("clauses")
+            val clauses = buildList {
+                if (clausesArr != null) {
+                    for (i in 0 until clausesArr.length()) {
+                        val s = clausesArr.optString(i, "").trim()
+                        if (s.isNotEmpty()) add(s)
+                    }
+                }
+            }
+            val structure = SentenceStructure(
+                sentenceType = structObj?.optString("sentenceType", "").orEmpty(),
+                clauses = clauses,
+                subject = structObj?.optString("subject", "").orEmpty(),
+                verbChain = structObj?.optString("verbChain", "").orEmpty(),
+                obj = structObj?.optString("obj", "").orEmpty(),
+                adverbials = structObj?.optString("adverbials", "").orEmpty()
+            )
+            val words = mutableListOf<DeepWordAnalysis>()
+            val wordsArr = json.optJSONArray("words")
+            if (wordsArr != null) {
+                for (i in 0 until wordsArr.length()) {
+                    val obj = wordsArr.optJSONObject(i) ?: continue
+                    val endArr = obj.optJSONArray("endings")
+                    val endings = buildList {
+                        if (endArr != null) {
+                            for (j in 0 until endArr.length()) {
+                                val e = endArr.optString(j, "").trim()
+                                if (e.isNotEmpty()) add(e)
+                            }
+                        }
+                    }
+                    words.add(
+                        DeepWordAnalysis(
+                            index = obj.optInt("index", i),
+                            wordInSentence = obj.optString("wordInSentence", ""),
+                            baseForm = obj.optString("baseForm", "Chưa chắc"),
+                            wordType = obj.optString("wordType", ""),
+                            stem = obj.optString("stem", ""),
+                            endings = endings,
+                            grammarForm = obj.optString("grammarForm", ""),
+                            consonantGradation = obj.optString("consonantGradation", "Không"),
+                            causedByWord = obj.optString("causedByWord", ""),
+                            whyUsedHere = obj.optString("whyUsedHere", ""),
+                            contrastiveMeaning = "",
+                            similarExample = obj.optString("similarExample", ""),
+                            vietnameseGloss = obj.optString("vietnameseGloss", ""),
+                            uncertain = obj.optBoolean("uncertain", false)
+                        )
+                    )
+                }
+            }
+            val corrArr = json.optJSONArray("correctionsFromSecondPass")
+            val corrections = buildList {
+                if (corrArr != null) {
+                    for (i in 0 until corrArr.length()) {
+                        val s = corrArr.optString(i, "").trim()
+                        if (s.isNotEmpty()) add(s)
+                    }
+                }
+            }
+            val baseModelLabel = json.optString("modelUsedLabel", "Gemini 3.5 Flash-Lite")
+            return DeepSentenceAnalysis(
+                originalSentence = originalSentence,
+                naturalTranslationVi = json.optString("naturalTranslationVi", ""),
+                literalChunks = emptyList(),
+                structure = structure,
+                wordLinks = emptyList(),
+                words = words,
+                grammarPoints = emptyList(),
+                verifiedBySecondPass = json.optBoolean("verifiedBySecondPass", false),
+                verificationNoteVi = "⚡ Đã tải từ bộ nhớ dùng chung (0 lượt gọi AI).",
+                correctionsFromSecondPass = corrections,
+                hasDoubt = json.optBoolean("hasDoubt", words.any { it.uncertain }),
+                modelUsedLabel = "$baseModelLabel · Bộ nhớ chung"
+            )
         }
     }
 }

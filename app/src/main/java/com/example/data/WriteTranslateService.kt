@@ -35,13 +35,24 @@ import java.io.IOException
 import java.util.UUID
 
 private const val TAG_WT_AI = "WriteTranslateService"
-private const val WT_PRIMARY_MODEL = "gemini-4-hydrogen"
-private const val WT_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+private const val WT_PRIMARY_MODEL = "gemini-3.5-flash-lite"
+private const val WT_FALLBACK_MODEL = "gemini-4-hydrogen"
 
 private const val WT_PRIMARY_TIMEOUT_MS = 30_000L
 private const val WT_FALLBACK_TIMEOUT_MS = 32_000L
+private const val WT_SHARED_POOL_SLOTS = 3
 
-class WriteTranslateService {
+class WriteTranslateService(
+    private val sharedCache: SharedAiCacheRepository? = null,
+    private val openRouterClient: OpenRouterClient? = null
+) {
+    private val slotCounters = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    private fun nextSlot(bucketKey: String): Int {
+        val current = slotCounters.getOrDefault(bucketKey, 0)
+        slotCounters[bucketKey] = (current + 1) % WT_SHARED_POOL_SLOTS
+        return current
+    }
 
     private val errorItemSchema: Schema = Schema.obj(
         properties = mapOf(
@@ -169,17 +180,17 @@ class WriteTranslateService {
         Tạo đề rõ ràng bằng tiếng Việt gồm bối cảnh + đúng 3 ý bắt buộc phải nhắc tới + 3–4 cụm mở đầu tiếng Phần Lan hữu ích.
     """.trimIndent()
 
-    private val primaryDrillModel by lazy { buildModel(WT_PRIMARY_MODEL, ThinkingLevel.LOW, drillSetSchema, 3072, drillSystemPrompt) }
-    private val fallbackDrillModel by lazy { buildModel(WT_FALLBACK_MODEL, ThinkingLevel.MINIMAL, drillSetSchema, 3072, drillSystemPrompt) }
+    private val primaryDrillModel by lazy { buildModel(WT_PRIMARY_MODEL, ThinkingLevel.MINIMAL, drillSetSchema, 3072, drillSystemPrompt) }
+    private val fallbackDrillModel by lazy { buildModel(WT_FALLBACK_MODEL, ThinkingLevel.LOW, drillSetSchema, 3072, drillSystemPrompt) }
 
-    private val primarySentGradeModel by lazy { buildModel(WT_PRIMARY_MODEL, ThinkingLevel.LOW, sentenceGradeSchema, 2048, graderSystemPrompt) }
-    private val fallbackSentGradeModel by lazy { buildModel(WT_FALLBACK_MODEL, ThinkingLevel.MINIMAL, sentenceGradeSchema, 2048, graderSystemPrompt) }
+    private val primarySentGradeModel by lazy { buildModel(WT_PRIMARY_MODEL, ThinkingLevel.MINIMAL, sentenceGradeSchema, 2048, graderSystemPrompt) }
+    private val fallbackSentGradeModel by lazy { buildModel(WT_FALLBACK_MODEL, ThinkingLevel.LOW, sentenceGradeSchema, 2048, graderSystemPrompt) }
 
-    private val primaryPromptModel by lazy { buildModel(WT_PRIMARY_MODEL, ThinkingLevel.LOW, writingPromptSchema, 2048, promptTaskSystemPrompt) }
-    private val fallbackPromptModel by lazy { buildModel(WT_FALLBACK_MODEL, ThinkingLevel.MINIMAL, writingPromptSchema, 2048, promptTaskSystemPrompt) }
+    private val primaryPromptModel by lazy { buildModel(WT_PRIMARY_MODEL, ThinkingLevel.MINIMAL, writingPromptSchema, 2048, promptTaskSystemPrompt) }
+    private val fallbackPromptModel by lazy { buildModel(WT_FALLBACK_MODEL, ThinkingLevel.LOW, writingPromptSchema, 2048, promptTaskSystemPrompt) }
 
-    private val primaryWritingGradeModel by lazy { buildModel(WT_PRIMARY_MODEL, ThinkingLevel.LOW, writingGradeSchema, 4096, graderSystemPrompt) }
-    private val fallbackWritingGradeModel by lazy { buildModel(WT_FALLBACK_MODEL, ThinkingLevel.MINIMAL, writingGradeSchema, 4096, graderSystemPrompt) }
+    private val primaryWritingGradeModel by lazy { buildModel(WT_PRIMARY_MODEL, ThinkingLevel.MINIMAL, writingGradeSchema, 4096, graderSystemPrompt) }
+    private val fallbackWritingGradeModel by lazy { buildModel(WT_FALLBACK_MODEL, ThinkingLevel.LOW, writingGradeSchema, 4096, graderSystemPrompt) }
 
     private fun isTransient(e: Throwable): Boolean {
         val msg = e.message.orEmpty().lowercase()
@@ -255,7 +266,54 @@ class WriteTranslateService {
             )
         }
 
-        val jsonStr = streamWithFailover(primaryDrillModel, fallbackDrillModel, input)
+        val cacheKey = if (cleanCustom.isEmpty()) {
+            val slot = nextSlot("translate_${level}_${topic.id}")
+            SharedAiCacheKey.forTranslateDrill(topic.id, level, slot)
+        } else {
+            null
+        }
+        val cachedJson = cacheKey?.let { sharedCache?.getJson(it) }
+        val jsonStr = if (!cachedJson.isNullOrBlank()) {
+            cachedJson
+        } else {
+            val freshJson = if (openRouterClient?.isEnabledForOtherFeatures() == true) {
+                val orPrompt = """
+                    Tạo bộ ĐÚNG 5 câu dịch Việt → Phần Lan sắp xếp từ DỄ (câu 1) đến KHÓ (câu 5):
+                    - Trình độ CEFR: $level
+                    - Chủ đề: $topicDesc
+                    Trả về JSON đúng cấu trúc:
+                    {
+                      "titleVi": "Tiêu đề ngắn tiếng Việt",
+                      "items": [
+                        {
+                          "index": 1,
+                          "difficultyLabelVi": "Dễ",
+                          "vietnameseSentence": "Câu tiếng Việt cần dịch",
+                          "hintVi": "2-3 từ gốc (perusmuoto) gợi ý",
+                          "focusGrammarVi": "Trọng tâm ngữ pháp"
+                        }
+                      ]
+                    }
+                """.trimIndent()
+                openRouterClient.completeJson(
+                    systemPrompt = drillSystemPrompt,
+                    userPrompt = orPrompt,
+                    maxTokens = 2500,
+                    timeoutMs = 45_000L
+                )
+            } else {
+                streamWithFailover(primaryDrillModel, fallbackDrillModel, input)
+            }
+            if (cacheKey != null) {
+                sharedCache?.putJson(
+                    cacheKey = cacheKey,
+                    kind = SharedAiCacheKind.TRANSLATE_DRILL,
+                    levelCode = level,
+                    payloadJson = freshJson
+                )
+            }
+            freshJson
+        }
         val json = JSONObject(jsonStr)
         val arr = json.optJSONArray("items")
         val defaultLabels = listOf("Dễ", "Cơ bản", "Trung bình", "Khá khó", "Khó")
@@ -316,7 +374,38 @@ class WriteTranslateService {
             )
         }
 
-        val jsonStr = streamWithFailover(primarySentGradeModel, fallbackSentGradeModel, input)
+        val jsonStr = if (openRouterClient?.isEnabledForOtherFeatures() == true) {
+            val orPrompt = """
+                Chấm câu dịch Việt → Phần Lan (trình độ $level):
+                - Câu gốc tiếng Việt: "$vietnameseSource"
+                - Trọng tâm ngữ pháp: "$focusGrammarVi"
+                - Bản dịch của học viên: "$userFinnish"
+
+                Trả về JSON đúng cấu trúc:
+                {
+                  "scoreOutOf10": 8,
+                  "correctedFinnish": "Câu tiếng Phần Lan đúng chuẩn (Kirjakieli)",
+                  "naturalPuhekieli": "Bản khẩu ngữ tự nhiên (Puhekieli)",
+                  "errors": [
+                    {
+                      "category": "CASE hoặc KPT hoặc REKTIO hoặc WORD_ORDER hoặc VERB_TENSE hoặc VOCAB_SPELLING",
+                      "wrongFragment": "đoạn sai nguyên văn từ bài học viên",
+                      "correction": "bản sửa đúng",
+                      "explanationVi": "giải thích ngắn bằng tiếng Việt"
+                    }
+                  ],
+                  "summaryVi": "1-2 câu nhận xét ngắn bằng tiếng Việt"
+                }
+            """.trimIndent()
+            openRouterClient.completeJson(
+                systemPrompt = graderSystemPrompt,
+                userPrompt = orPrompt,
+                maxTokens = 2048,
+                timeoutMs = 40_000L
+            )
+        } else {
+            streamWithFailover(primarySentGradeModel, fallbackSentGradeModel, input)
+        }
         val json = JSONObject(jsonStr)
         return SentenceTranslationGrade(
             scoreOutOf10 = json.optInt("scoreOutOf10", 0).coerceIn(0, 10),
@@ -349,7 +438,49 @@ class WriteTranslateService {
             )
         }
 
-        val jsonStr = streamWithFailover(primaryPromptModel, fallbackPromptModel, input)
+        val cacheKey = if (cleanCustom.isEmpty()) {
+            val slot = nextSlot("wprompt_${level}_${format.name}_${topic.id}")
+            SharedAiCacheKey.forWritingPrompt(format.name, topic.id, level, slot)
+        } else {
+            null
+        }
+        val cachedJson = cacheKey?.let { sharedCache?.getJson(it) }
+        val jsonStr = if (!cachedJson.isNullOrBlank()) {
+            cachedJson
+        } else {
+            val freshJson = if (openRouterClient?.isEnabledForOtherFeatures() == true) {
+                val orPrompt = """
+                    Tạo 1 đề luyện viết tiếng Phần Lan thực tế:
+                    - Hình thức: ${format.labelVi} (${format.finnishName}) — ${format.guidanceEn}
+                    - Trình độ CEFR: $level
+                    - Chủ đề: $topicDesc
+                    Trả về JSON đúng cấu trúc:
+                    {
+                      "titleVi": "Tiêu đề đề viết tiếng Việt",
+                      "instructionVi": "2 câu bối cảnh rõ ràng bằng tiếng Việt",
+                      "requiredPointsVi": ["Ý bắt buộc 1", "Ý bắt buộc 2", "Ý bắt buộc 3"],
+                      "usefulPhrasesFi": ["Cụm tiếng Phần Lan 1 (nghĩa Việt)", "Cụm 2", "Cụm 3"]
+                    }
+                """.trimIndent()
+                openRouterClient.completeJson(
+                    systemPrompt = promptTaskSystemPrompt,
+                    userPrompt = orPrompt,
+                    maxTokens = 2048,
+                    timeoutMs = 40_000L
+                )
+            } else {
+                streamWithFailover(primaryPromptModel, fallbackPromptModel, input)
+            }
+            if (cacheKey != null) {
+                sharedCache?.putJson(
+                    cacheKey = cacheKey,
+                    kind = SharedAiCacheKind.WRITING_PROMPT,
+                    levelCode = level,
+                    payloadJson = freshJson
+                )
+            }
+            freshJson
+        }
         val json = JSONObject(jsonStr)
         return WritingPromptTask(
             id = "task_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(5)}",
@@ -388,7 +519,43 @@ class WriteTranslateService {
             )
         }
 
-        val jsonStr = streamWithFailover(primaryWritingGradeModel, fallbackWritingGradeModel, input)
+        val jsonStr = if (openRouterClient?.isEnabledForOtherFeatures() == true) {
+            val orPrompt = """
+                Chấm bài viết tiếng Phần Lan (trình độ $level):
+                - Hình thức: ${format.labelVi} (${format.finnishName})
+                - Đề bài / Ngữ cảnh: ${promptInstructionVi.ifBlank { "Học viên tự chọn chủ đề viết ${format.labelVi} bằng tiếng Phần Lan." }}
+                - Bài viết của học viên:
+                "$userTextFi"
+
+                Trả về JSON đúng cấu trúc:
+                {
+                  "overallScore": 80,
+                  "caseGrammarScore": 80,
+                  "kptSpellingScore": 80,
+                  "rektioVocabScore": 80,
+                  "wordOrderFlowScore": 80,
+                  "errors": [
+                    {
+                      "category": "CASE hoặc KPT hoặc REKTIO hoặc WORD_ORDER hoặc VERB_TENSE hoặc VOCAB_SPELLING",
+                      "wrongFragment": "đoạn sai nguyên văn trong bài học viên",
+                      "correction": "bản sửa đúng",
+                      "explanationVi": "giải thích ngắn bằng tiếng Việt"
+                    }
+                  ],
+                  "correctedTextFi": "Toàn bộ bài đã sửa chuẩn tiếng Phần Lan",
+                  "naturalAlternativeFi": "Cách diễn đạt tự nhiên/khẩu ngữ hơn (nếu phù hợp)",
+                  "coachFeedbackVi": "2-3 câu nhận xét tổng quan bằng tiếng Việt"
+                }
+            """.trimIndent()
+            openRouterClient.completeJson(
+                systemPrompt = graderSystemPrompt,
+                userPrompt = orPrompt,
+                maxTokens = 3500,
+                timeoutMs = 50_000L
+            )
+        } else {
+            streamWithFailover(primaryWritingGradeModel, fallbackWritingGradeModel, input)
+        }
         val json = JSONObject(jsonStr)
         return WritingSubmissionGrade(
             overallScore = json.optInt("overallScore", 0).coerceIn(0, 100),

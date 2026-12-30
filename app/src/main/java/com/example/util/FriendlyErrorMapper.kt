@@ -1,5 +1,6 @@
 package com.example.util
 
+import com.example.data.OpenRouterApiException
 import com.google.firebase.ai.type.QuotaExceededException
 import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.ResponseStoppedException
@@ -22,6 +23,9 @@ object FriendlyErrorMapper {
         fallback: String = "Kết nối AI tạm gặp trục trặc. Hãy bấm Thử lại."
     ): String {
         if (error == null) return fallback
+        if (error is OpenRouterApiException && error.message.isNotBlank()) {
+            return error.message
+        }
         val msg = generateSequence(error) { it.cause }
             .mapNotNull { it.message }
             .joinToString(" ")

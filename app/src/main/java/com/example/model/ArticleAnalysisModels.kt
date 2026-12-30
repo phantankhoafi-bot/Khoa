@@ -12,12 +12,32 @@ enum class GeminiModelOption(
     val maxOutputTokens: Int,
     val primaryTimeoutMs: Long
 ) {
+    FLASH_LITE(
+        id = "flash_lite",
+        modelName = "gemini-3.5-flash-lite",
+        thinkingLevel = ThinkingLevel.MINIMAL,
+        displayNameVi = "Gemini 3.5 Flash-Lite",
+        badgeVi = "Tiết kiệm · Mặc định",
+        descriptionVi = "Siêu nhanh, giảm tối đa chi phí API (1 bước + dùng chung bộ nhớ đám mây).",
+        maxOutputTokens = 8192,
+        primaryTimeoutMs = 25_000L
+    ),
+    HYDROGEN_BALANCED(
+        id = "hydrogen_low",
+        modelName = "gemini-4-hydrogen",
+        thinkingLevel = ThinkingLevel.LOW,
+        displayNameVi = "Gemini Hydrogen · Cân bằng",
+        badgeVi = "2 bước kiểm duyệt",
+        descriptionVi = "Độ chính xác ngữ pháp cao kèm kiểm duyệt chéo lần 2.",
+        maxOutputTokens = 8192,
+        primaryTimeoutMs = 30_000L
+    ),
     HYDROGEN_DEEP(
         id = "hydrogen_medium",
         modelName = "gemini-4-hydrogen",
         thinkingLevel = ThinkingLevel.MEDIUM,
         displayNameVi = "Gemini Hydrogen · Phân tích sâu",
-        badgeVi = "Khuyên dùng",
+        badgeVi = "Chuyên sâu",
         descriptionVi = "Mạnh về hình thái học, phân từ, rektio và mổ xẻ báo chí B1–C1.",
         maxOutputTokens = 8192,
         primaryTimeoutMs = 42_000L
@@ -32,16 +52,6 @@ enum class GeminiModelOption(
         maxOutputTokens = 16384,
         primaryTimeoutMs = 50_000L
     ),
-    HYDROGEN_BALANCED(
-        id = "hydrogen_low",
-        modelName = "gemini-4-hydrogen",
-        thinkingLevel = ThinkingLevel.LOW,
-        displayNameVi = "Gemini Hydrogen · Cân bằng",
-        badgeVi = "Nhanh",
-        descriptionVi = "Phản hồi nhanh hơn nhưng vẫn giữ độ chính xác ngữ pháp cao.",
-        maxOutputTokens = 8192,
-        primaryTimeoutMs = 30_000L
-    ),
     FLASH_38(
         id = "flash_38",
         modelName = "gemini-3.8-flash",
@@ -51,21 +61,11 @@ enum class GeminiModelOption(
         descriptionVi = "Mô hình dự phòng mạnh mẽ cho phân tích câu dài.",
         maxOutputTokens = 8192,
         primaryTimeoutMs = 30_000L
-    ),
-    FLASH_LITE(
-        id = "flash_lite",
-        modelName = "gemini-3.5-flash-lite",
-        thinkingLevel = ThinkingLevel.MINIMAL,
-        displayNameVi = "Gemini 3.5 Flash-Lite",
-        badgeVi = "Siêu tốc",
-        descriptionVi = "Tốc độ tối đa cho bài ngắn hoặc kiểm tra nhanh.",
-        maxOutputTokens = 8192,
-        primaryTimeoutMs = 25_000L
     );
 
     companion object {
         fun fromId(raw: String?): GeminiModelOption =
-            entries.firstOrNull { it.id == raw } ?: HYDROGEN_DEEP
+            entries.firstOrNull { it.id == raw } ?: FLASH_LITE
     }
 }
 

@@ -31,15 +31,26 @@ import java.io.IOException
 import java.util.UUID
 
 private const val TAG_LS_AI = "ListenSpeakService"
-private const val LS_PRIMARY_MODEL = "gemini-4-hydrogen"
-private const val LS_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+private const val LS_PRIMARY_MODEL = "gemini-3.5-flash-lite"
+private const val LS_FALLBACK_MODEL = "gemini-4-hydrogen"
 
 private const val LS_DIALOGUE_PRIMARY_TIMEOUT_MS = 32_000L
 private const val LS_DIALOGUE_FALLBACK_TIMEOUT_MS = 35_000L
 private const val LS_SPEECH_PRIMARY_TIMEOUT_MS = 35_000L
 private const val LS_SPEECH_FALLBACK_TIMEOUT_MS = 35_000L
+private const val LS_SHARED_POOL_SLOTS = 3
 
-class ListenSpeakService {
+class ListenSpeakService(
+    private val sharedCache: SharedAiCacheRepository? = null,
+    private val openRouterClient: OpenRouterClient? = null
+) {
+    private val slotCounters = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    private fun nextSlot(bucketKey: String): Int {
+        val current = slotCounters.getOrDefault(bucketKey, 0)
+        slotCounters[bucketKey] = (current + 1) % LS_SHARED_POOL_SLOTS
+        return current
+    }
 
     private val dialogueSchema: Schema = Schema.obj(
         properties = mapOf(
@@ -155,11 +166,11 @@ class ListenSpeakService {
             }
         )
 
-    private val primaryDialogueModel by lazy { buildDialogueModel(LS_PRIMARY_MODEL, ThinkingLevel.LOW) }
-    private val fallbackDialogueModel by lazy { buildDialogueModel(LS_FALLBACK_MODEL, ThinkingLevel.MINIMAL) }
+    private val primaryDialogueModel by lazy { buildDialogueModel(LS_PRIMARY_MODEL, ThinkingLevel.MINIMAL) }
+    private val fallbackDialogueModel by lazy { buildDialogueModel(LS_FALLBACK_MODEL, ThinkingLevel.LOW) }
 
-    private val primarySpeechModel by lazy { buildSpeakingEvalModel(LS_PRIMARY_MODEL, ThinkingLevel.LOW) }
-    private val fallbackSpeechModel by lazy { buildSpeakingEvalModel(LS_FALLBACK_MODEL, ThinkingLevel.MINIMAL) }
+    private val primarySpeechModel by lazy { buildSpeakingEvalModel(LS_PRIMARY_MODEL, ThinkingLevel.MINIMAL) }
+    private val fallbackSpeechModel by lazy { buildSpeakingEvalModel(LS_FALLBACK_MODEL, ThinkingLevel.LOW) }
 
     private fun isTransient(e: Throwable): Boolean {
         val msg = e.message.orEmpty().lowercase()
@@ -242,13 +253,73 @@ class ListenSpeakService {
             )
         }
 
-        val jsonStr = streamWithFailover(
-            primary = primaryDialogueModel,
-            fallback = fallbackDialogueModel,
-            input = prompt,
-            primaryTimeoutMs = LS_DIALOGUE_PRIMARY_TIMEOUT_MS,
-            fallbackTimeoutMs = LS_DIALOGUE_FALLBACK_TIMEOUT_MS
-        )
+        val cacheKey = if (cleanCustom.isEmpty()) {
+            val slot = nextSlot("dialogue_${normalizedLevel}_${topic.id}")
+            SharedAiCacheKey.forListenDialogue(topic.id, normalizedLevel, slot)
+        } else {
+            null
+        }
+        val cachedJson = cacheKey?.let { sharedCache?.getJson(it) }
+        val jsonStr = if (!cachedJson.isNullOrBlank()) {
+            cachedJson
+        } else {
+            val freshJson = if (openRouterClient?.isEnabledForOtherFeatures() == true) {
+                val orPrompt = """
+                    Tạo 1 bài luyện Nghe & Nói tiếng Phần Lan đời sống:
+                    - Trình độ CEFR: $normalizedLevel
+                    - Chủ đề: $scenario
+                    Trả về JSON đúng cấu trúc:
+                    {
+                      "titleFi": "Tiêu đề tiếng Phần Lan",
+                      "titleVi": "Tiêu đề tiếng Việt",
+                      "contextVi": "1-2 câu mô tả tình huống tiếng Việt",
+                      "lines": [
+                        {
+                          "speaker": "Tên người nói",
+                          "kirjakieli": "Câu văn viết chuẩn tiếng Phần Lan",
+                          "puhekieli": "Câu khẩu ngữ đời sống tiếng Phần Lan",
+                          "vietnamese": "Bản dịch tiếng Việt tự nhiên"
+                        }
+                      ],
+                      "questions": [
+                        {
+                          "questionFi": "Câu hỏi tiếng Phần Lan",
+                          "questionVi": "Dịch tiếng Việt",
+                          "options": ["A", "B", "C", "D"],
+                          "correctIndex": 0,
+                          "explanationVi": "Giải thích tiếng Việt ngắn"
+                        }
+                      ],
+                      "speakingPromptFi": "Câu gợi ý luyện nói tiếng Phần Lan",
+                      "speakingPromptVi": "Hướng dẫn luyện nói bằng tiếng Việt"
+                    }
+                    (6–8 lượt thoại, đúng 3 câu hỏi nghe hiểu).
+                """.trimIndent()
+                openRouterClient.completeJson(
+                    systemPrompt = "Bạn là giáo viên tiếng Phần Lan bản ngữ thiết kế hội thoại thực tế (có đủ Kirjakieli, Puhekieli, dịch Việt, 3 câu hỏi nghe hiểu và đề luyện nói) cho người Việt.",
+                    userPrompt = orPrompt,
+                    maxTokens = 4096,
+                    timeoutMs = 50_000L
+                )
+            } else {
+                streamWithFailover(
+                    primary = primaryDialogueModel,
+                    fallback = fallbackDialogueModel,
+                    input = prompt,
+                    primaryTimeoutMs = LS_DIALOGUE_PRIMARY_TIMEOUT_MS,
+                    fallbackTimeoutMs = LS_DIALOGUE_FALLBACK_TIMEOUT_MS
+                )
+            }
+            if (cacheKey != null) {
+                sharedCache?.putJson(
+                    cacheKey = cacheKey,
+                    kind = SharedAiCacheKind.LISTEN_DIALOGUE,
+                    levelCode = normalizedLevel,
+                    payloadJson = freshJson
+                )
+            }
+            freshJson
+        }
 
         val json = JSONObject(jsonStr)
         val linesArr = json.optJSONArray("lines")
@@ -392,13 +463,42 @@ class ListenSpeakService {
             )
         }
 
-        val jsonStr = streamWithFailover(
-            primary = primarySpeechModel,
-            fallback = fallbackSpeechModel,
-            input = prompt,
-            primaryTimeoutMs = LS_SPEECH_PRIMARY_TIMEOUT_MS,
-            fallbackTimeoutMs = LS_SPEECH_FALLBACK_TIMEOUT_MS
-        )
+        val jsonStr = if (openRouterClient?.isEnabledForOtherFeatures() == true) {
+            val orPrompt = """
+                Học viên Việt Nam (trình độ $normalizedLevel) vừa nói tiếng Phần Lan qua bộ nhận giọng fi-FI.
+                - Máy nhận diện được: "$recognizedFi"
+                - Câu mục tiêu / tình huống: "$targetReferenceFi"
+                - Ngữ cảnh: $contextVi
+
+                Trả về JSON đúng cấu trúc:
+                {
+                  "recognizedFinnish": "Câu tiếng Phần Lan học viên đã nói",
+                  "pronunciationScore": 80,
+                  "naturalnessScore": 80,
+                  "mispronouncedWords": [
+                    { "word": "từ sai", "issueVi": "lỗi phát âm/nguyên âm đôi/phụ âm đôi", "howToFixVi": "cách đọc đúng" }
+                  ],
+                  "naturalKirjakieli": "Câu văn viết chuẩn tự nhiên hơn",
+                  "naturalPuhekieli": "Câu khẩu ngữ tự nhiên hơn",
+                  "vietnameseMeaning": "Nghĩa tiếng Việt",
+                  "coachSummaryVi": "2 câu nhận xét ngắn gọn bằng tiếng Việt"
+                }
+            """.trimIndent()
+            openRouterClient.completeJson(
+                systemPrompt = "Bạn là huấn luyện viên phát âm và giao tiếp tiếng Phần Lan cho người Việt.",
+                userPrompt = orPrompt,
+                maxTokens = 2048,
+                timeoutMs = 40_000L
+            )
+        } else {
+            streamWithFailover(
+                primary = primarySpeechModel,
+                fallback = fallbackSpeechModel,
+                input = prompt,
+                primaryTimeoutMs = LS_SPEECH_PRIMARY_TIMEOUT_MS,
+                fallbackTimeoutMs = LS_SPEECH_FALLBACK_TIMEOUT_MS
+            )
+        }
 
         return parseSpeakingEvaluation(jsonStr, targetReferenceFi)
     }

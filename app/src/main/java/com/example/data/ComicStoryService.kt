@@ -33,8 +33,8 @@ import java.io.IOException
 import java.util.UUID
 
 private const val TAG = "ComicStoryService"
-private const val TEXT_PRIMARY_MODEL = "gemini-4-hydrogen"
-private const val TEXT_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+private const val TEXT_PRIMARY_MODEL = "gemini-3.5-flash-lite"
+private const val TEXT_FALLBACK_MODEL = "gemini-4-hydrogen"
 
 private const val SCRIPT_PRIMARY_TIMEOUT_MS = 28_000L
 private const val SCRIPT_FALLBACK_TIMEOUT_MS = 35_000L
@@ -46,7 +46,9 @@ private const val HELPER_TIMEOUT_MS = 25_000L
  *    (NO image generation API call — user copies the English prompt to an external image AI and uploads the image back).
  * 2. Flashcard AI example sentences & weakness tips ONLY (SRS schedule is strictly computed in Kotlin code).
  */
-class ComicStoryService {
+class ComicStoryService(
+    private val openRouterClient: OpenRouterClient? = null
+) {
 
     private val comicScriptSchema: Schema = Schema.obj(
         properties = mapOf(
@@ -125,12 +127,12 @@ class ComicStoryService {
             }
         )
 
-    private val primaryScriptModel by lazy { buildScriptModel(TEXT_PRIMARY_MODEL, ThinkingLevel.LOW) }
-    private val fallbackScriptModel by lazy { buildScriptModel(TEXT_FALLBACK_MODEL, ThinkingLevel.MINIMAL) }
+    private val primaryScriptModel by lazy { buildScriptModel(TEXT_PRIMARY_MODEL, ThinkingLevel.MINIMAL) }
+    private val fallbackScriptModel by lazy { buildScriptModel(TEXT_FALLBACK_MODEL, ThinkingLevel.LOW) }
 
     private val flashcardCoachModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = TEXT_FALLBACK_MODEL,
+            modelName = TEXT_PRIMARY_MODEL,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = flashcardCoachSchema
@@ -142,7 +144,7 @@ class ComicStoryService {
 
     private val weaknessOverviewModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = TEXT_FALLBACK_MODEL,
+            modelName = TEXT_PRIMARY_MODEL,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = weaknessOverviewSchema
@@ -192,25 +194,57 @@ class ComicStoryService {
             $wordSummary
         """.trimIndent()
 
-        val jsonStr = try {
-            withTimeout(SCRIPT_PRIMARY_TIMEOUT_MS) {
-                val sb = StringBuilder()
-                primaryScriptModel.generateContentStream(prompt).collect { chunk ->
-                    sb.append(chunk.text.orEmpty())
+        val jsonStr = if (openRouterClient?.isEnabledForOtherFeatures() == true) {
+            val orPrompt = """
+                $prompt
+
+                Return JSON with this exact schema:
+                {
+                  "titleFi": "Short Finnish episode title",
+                  "titleVi": "Fun Vietnamese title",
+                  "recapForNextEpisode": "1-2 Vietnamese sentences summarizing the ending",
+                  "panels": [
+                    {
+                      "panelNumber": 1,
+                      "settingEn": "English background/lighting/props",
+                      "actionEn": "English character action",
+                      "expressionEn": "English facial expressions",
+                      "cameraAngleEn": "English camera shot/angle",
+                      "finnishDialogue": "1-2 short natural Finnish sentences",
+                      "vietnameseTranslation": "Natural Vietnamese translation",
+                      "usedWords": ["word1"]
+                    }
+                  ]
                 }
-                val s = sb.toString()
-                JSONObject(s)
-                s
+                (EXACTLY 4 panels, 100% original characters Mèo Lumi & Minh, NO copyrighted characters).
+            """.trimIndent()
+            openRouterClient.completeJson(
+                systemPrompt = "You are a Finnish-learning comic scriptwriter featuring two 100% ORIGINAL characters: Mèo Lumi (plump ginger-orange and cream Nordic tabby cat with emerald eyes and forest-green scarf) and Minh (Vietnamese learner in Finland).",
+                userPrompt = orPrompt,
+                maxTokens = 3072,
+                timeoutMs = 45_000L
+            )
+        } else {
+            try {
+                withTimeout(SCRIPT_PRIMARY_TIMEOUT_MS) {
+                    val sb = StringBuilder()
+                    primaryScriptModel.generateContentStream(prompt).collect { chunk ->
+                        sb.append(chunk.text.orEmpty())
+                    }
+                    val s = sb.toString()
+                    JSONObject(s)
+                    s
+                }
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                streamFallbackScript(prompt)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (!isTransient(e)) throw e
+                Log.w(TAG, "Primary comic script model failed transiently, switching to fallback", e)
+                streamFallbackScript(prompt)
             }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            streamFallbackScript(prompt)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            if (!isTransient(e)) throw e
-            Log.w(TAG, "Primary comic script model failed transiently, switching to fallback", e)
-            streamFallbackScript(prompt)
         }
 
         val json = JSONObject(jsonStr)
@@ -340,12 +374,32 @@ class ComicStoryService {
             Hãy tạo đúng 2 câu ví dụ tiếng Phần Lan tự nhiên hằng ngày (kèm dịch tiếng Việt ngắn gọn) sử dụng từ "${word.finnish}", và 1 mẹo ngắn gọn (1-2 câu tiếng Việt) chỉ ra điểm dễ sai (K-P-T, cách/rektio, dễ nhầm nghĩa) giúp nhớ lâu.
         """.trimIndent()
 
-        val jsonStr = withTimeout(HELPER_TIMEOUT_MS) {
-            val sb = StringBuilder()
-            flashcardCoachModel.generateContentStream(prompt).collect { chunk ->
-                sb.append(chunk.text.orEmpty())
+        val jsonStr = if (openRouterClient?.isEnabledForOtherFeatures() == true) {
+            openRouterClient.completeJson(
+                systemPrompt = "Bạn là trợ lý ôn thẻ từ vựng tiếng Phần Lan cho người Việt.",
+                userPrompt = """
+                    $prompt
+
+                    Trả về JSON đúng cấu trúc:
+                    {
+                      "examples": [
+                        { "finnish": "Câu ví dụ 1", "vietnamese": "Dịch Việt 1" },
+                        { "finnish": "Câu ví dụ 2", "vietnamese": "Dịch Việt 2" }
+                      ],
+                      "weaknessTipVi": "1-2 câu mẹo ghi nhớ ngữ pháp tiếng Việt"
+                    }
+                """.trimIndent(),
+                maxTokens = 1024,
+                timeoutMs = HELPER_TIMEOUT_MS
+            )
+        } else {
+            withTimeout(HELPER_TIMEOUT_MS) {
+                val sb = StringBuilder()
+                flashcardCoachModel.generateContentStream(prompt).collect { chunk ->
+                    sb.append(chunk.text.orEmpty())
+                }
+                sb.toString()
             }
-            sb.toString()
         }
 
         val json = JSONObject(jsonStr)
@@ -381,12 +435,29 @@ class ComicStoryService {
             Hãy nhận xét ngắn gọn điểm yếu chung của nhóm từ này (vd: biến âm K-P-T, đuôi partitiivi/illatiivi, động từ rektio, từ ghép dài...) và gợi ý 3 mẹo tập trung thực tế bằng tiếng Việt.
         """.trimIndent()
 
-        val jsonStr = withTimeout(HELPER_TIMEOUT_MS) {
-            val sb = StringBuilder()
-            weaknessOverviewModel.generateContentStream(prompt).collect { chunk ->
-                sb.append(chunk.text.orEmpty())
+        val jsonStr = if (openRouterClient?.isEnabledForOtherFeatures() == true) {
+            openRouterClient.completeJson(
+                systemPrompt = "Bạn là cố vấn học tiếng Phần Lan cho người Việt.",
+                userPrompt = """
+                    $prompt
+
+                    Trả về JSON đúng cấu trúc:
+                    {
+                      "summaryVi": "1-2 câu chẩn đoán điểm yếu chung bằng tiếng Việt",
+                      "focusPoints": ["Mẹo tập trung 1", "Mẹo tập trung 2", "Mẹo tập trung 3"]
+                    }
+                """.trimIndent(),
+                maxTokens = 1024,
+                timeoutMs = HELPER_TIMEOUT_MS
+            )
+        } else {
+            withTimeout(HELPER_TIMEOUT_MS) {
+                val sb = StringBuilder()
+                weaknessOverviewModel.generateContentStream(prompt).collect { chunk ->
+                    sb.append(chunk.text.orEmpty())
+                }
+                sb.toString()
             }
-            sb.toString()
         }
 
         val json = JSONObject(jsonStr)

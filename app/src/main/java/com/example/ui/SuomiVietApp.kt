@@ -108,6 +108,9 @@ import com.example.data.LocalPracticeStore
 import com.example.data.LocalSrsStore
 import com.example.data.LocalWriteTranslateStore
 import com.example.data.LocalYouTubeCacheStore
+import com.example.data.OpenRouterClient
+import com.example.data.OpenRouterConfigStore
+import com.example.data.SharedAiCacheRepository
 import com.example.data.PracticeService
 import com.example.data.UserDataDeletionManager
 import com.example.data.WriteTranslateService
@@ -214,6 +217,16 @@ private fun AuthenticatedSuomiProShell(
         todayViewModel.bindUser(currentUserId)
     }
 
+    val sharedAiCache = remember(currentUserId) {
+        val db = FirebaseFirestore.getInstance(context.getString(R.string.firestore_database_id))
+        SharedAiCacheRepository(db = db, currentUserId = currentUserId)
+    }
+    val savedAiCallsCount by sharedAiCache.savedApiCallsCount.collectAsStateWithLifecycle()
+
+    val openRouterStore = remember(context) { OpenRouterConfigStore(context) }
+    val openRouterConfig by openRouterStore.config.collectAsStateWithLifecycle()
+    val openRouterClient = remember(openRouterStore) { OpenRouterClient { openRouterStore.config.value } }
+
     val viewModel: SuomiVietViewModel = viewModel(
         key = currentUserId,
         factory = viewModelFactory {
@@ -225,9 +238,9 @@ private fun AuthenticatedSuomiProShell(
                 val db = FirebaseFirestore.getInstance(databaseId)
                 SuomiVietViewModel(
                     firestoreRepository = FirestoreRepository(db),
-                    geminiService = GeminiTutorService(),
-                    deepArticleAnalyzer = DeepArticleAnalyzerService(),
-                    comicStoryService = ComicStoryService(),
+                    geminiService = GeminiTutorService(openRouterClient),
+                    deepArticleAnalyzer = DeepArticleAnalyzerService(sharedAiCache, openRouterClient),
+                    comicStoryService = ComicStoryService(openRouterClient),
                     localSrsStore = LocalSrsStore(app.applicationContext, currentUserId),
                     localComicStore = LocalComicStore(app.applicationContext, currentUserId),
                     currentUserId = currentUserId,
@@ -274,7 +287,7 @@ private fun AuthenticatedSuomiProShell(
                     "APPLICATION_KEY missing from CreationExtras"
                 }
                 YouTubeViewModel(
-                    youtubeService = YouTubeLearningService(),
+                    youtubeService = YouTubeLearningService(sharedAiCache, openRouterClient),
                     cacheStore = LocalYouTubeCacheStore(app.applicationContext, currentUserId)
                 )
             }
@@ -299,7 +312,7 @@ private fun AuthenticatedSuomiProShell(
                     "APPLICATION_KEY missing from CreationExtras"
                 }
                 ListenSpeakViewModel(
-                    listenSpeakService = ListenSpeakService(),
+                    listenSpeakService = ListenSpeakService(sharedAiCache, openRouterClient),
                     localStore = LocalListenSpeakStore(app.applicationContext, currentUserId),
                     initialLevelCode = activeLevel.code
                 )
@@ -331,7 +344,7 @@ private fun AuthenticatedSuomiProShell(
                     "APPLICATION_KEY missing from CreationExtras"
                 }
                 WriteTranslateViewModel(
-                    service = WriteTranslateService(),
+                    service = WriteTranslateService(sharedAiCache, openRouterClient),
                     localStore = LocalWriteTranslateStore(app.applicationContext, currentUserId),
                     initialLevelCode = activeLevel.code
                 )
@@ -366,7 +379,7 @@ private fun AuthenticatedSuomiProShell(
                     "APPLICATION_KEY missing from CreationExtras"
                 }
                 PracticeViewModel(
-                    service = PracticeService(),
+                    service = PracticeService(sharedAiCache, openRouterClient),
                     localStore = LocalPracticeStore(app.applicationContext, currentUserId),
                     initialLevelCode = activeLevel.code
                 )
@@ -405,6 +418,7 @@ private fun AuthenticatedSuomiProShell(
     var showLevelSheet by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showOpenRouterSheet by remember { mutableStateOf(false) }
     var showCoachSheet by remember { mutableStateOf(false) }
     var showPrivacySheet by remember { mutableStateOf(false) }
     var showDeleteAllConfirm by remember { mutableStateOf(false) }
@@ -993,10 +1007,50 @@ private fun AuthenticatedSuomiProShell(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "🤖 Chọn mô hình Gemini phân tích",
+                    text = "🤖 Chọn mô hình AI phân tích",
                     style = MaterialTheme.typography.titleLarge,
                     color = Color.White
                 )
+                Surface(
+                    onClick = {
+                        showModelSheet = false
+                        showOpenRouterSheet = true
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (openRouterConfig.hasKey) SuomiTealBright.copy(alpha = 0.16f) else SuomiSurfaceElevated,
+                    border = BorderStroke(
+                        1.5.dp,
+                        if (openRouterConfig.hasKey) SuomiTealBright else SuomiVioletAi.copy(alpha = 0.7f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("model_sheet_openrouter_button")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = if (openRouterConfig.hasKey) {
+                                "🔑 OpenRouter (BYOK) đang bật · ${openRouterConfig.shortModelLabel}"
+                            } else {
+                                "🔑 Tự nhập API Key OpenRouter (không sợ giới hạn Gemini)"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = SuomiTealBright
+                        )
+                        Text(
+                            text = if (openRouterConfig.hasKey) {
+                                "Bấm để đổi model, đổi key hoặc bật/tắt OpenRouter cho từng tính năng."
+                            } else {
+                                "Dán key OpenRouter cho Mổ xẻ câu báo & các mục khác (Quét link báo vẫn dùng Gemini)."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 Text(
                     text = "Các câu chạy đồng loạt siêu nhanh, giữ gọn Dịch tự nhiên + Cấu trúc câu (Mục 2) + Phân tích từng từ (Mục 4).",
                     style = MaterialTheme.typography.bodySmall,
@@ -1231,15 +1285,70 @@ private fun AuthenticatedSuomiProShell(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = SuomiTealBright.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, SuomiTealBright.copy(alpha = 0.4f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_ai_savings_badge")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = if (openRouterConfig.hasKey) {
+                                "🔑 OpenRouter BYOK · ${openRouterConfig.shortModelLabel}"
+                            } else {
+                                "⚡ Chế độ tiết kiệm AI đang bật"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = SuomiTealBright
+                        )
+                        Text(
+                            text = if (openRouterConfig.hasKey) {
+                                "Mổ xẻ bài báo: ${if (openRouterConfig.enabledForArticleAnalysis) "OpenRouter" else "Gemini"} · Phần khác: ${if (openRouterConfig.enabledForOtherFeatures) "OpenRouter" else "Gemini"} · Quét link báo: Gemini · Bộ nhớ chung đã tiết kiệm $savedAiCallsCount lượt AI."
+                            } else {
+                                "Mặc định dùng Gemini 3.5 Flash-Lite + Bộ nhớ đám mây dùng chung (đã tiết kiệm $savedAiCallsCount lượt gọi AI trong phiên này)."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.9f)
+                        )
+                    }
+                }
+
                 HorizontalDivider(color = SuomiBorder)
+                Button(
+                    onClick = {
+                        showSettingsSheet = false
+                        showOpenRouterSheet = true
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = SuomiCyanPrimary),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_openrouter_button")
+                ) {
+                    Text(
+                        text = if (openRouterConfig.hasKey) {
+                            "🔑 Cài đặt API OpenRouter (Đang bật)"
+                        } else {
+                            "🔑 Nhập API Key OpenRouter (BYOK)"
+                        },
+                        color = SuomiBgDeep,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
                 Button(
                     onClick = {
                         showSettingsSheet = false
                         showModelSheet = true
                     },
+                    colors = ButtonDefaults.buttonColors(containerColor = SuomiSurfaceElevated),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Chọn mô hình Gemini (${selectedModel.displayNameVi})")
+                    Text("Chọn mô hình Gemini (${selectedModel.displayNameVi})", color = Color.White)
                 }
                 Button(
                     onClick = {
@@ -1300,6 +1409,36 @@ private fun AuthenticatedSuomiProShell(
                 Spacer(modifier = Modifier.height(24.dp))
             }
         }
+    }
+
+    if (showOpenRouterSheet) {
+        OpenRouterSettingsSheet(
+            currentConfig = openRouterConfig,
+            openRouterClient = openRouterClient,
+            onSave = { apiKey, modelId, useForArticle, useForOthers ->
+                val saved = openRouterStore.save(
+                    apiKey = apiKey,
+                    modelId = modelId,
+                    enabledForArticleAnalysis = useForArticle,
+                    enabledForOtherFeatures = useForOthers
+                )
+                scope.launch {
+                    val msg = if (saved.hasKey) {
+                        "🔑 Đã lưu OpenRouter (${saved.shortModelLabel})."
+                    } else {
+                        "Đã lưu cấu hình — hiện chưa có key nên dùng Gemini."
+                    }
+                    snackbarHostState.showSnackbar(msg)
+                }
+            },
+            onClear = {
+                openRouterStore.clear()
+                scope.launch {
+                    snackbarHostState.showSnackbar("Đã xóa API key OpenRouter, quay lại dùng Gemini.")
+                }
+            },
+            onDismiss = { showOpenRouterSheet = false }
+        )
     }
 
     if (showPrivacySheet) {

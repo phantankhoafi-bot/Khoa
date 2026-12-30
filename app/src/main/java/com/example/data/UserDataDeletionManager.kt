@@ -32,7 +32,8 @@ object UserDataDeletionManager {
             runCatching { if (dir.exists()) dir.deleteRecursively() }
         }
 
-        // Clear local daily progress
+        // Clear local daily progress & on-device OpenRouter API settings
         runCatching { LocalDailyProgressStore(appContext).clearUser(userId) }
+        runCatching { OpenRouterConfigStore(appContext).clear() }
     }
 }

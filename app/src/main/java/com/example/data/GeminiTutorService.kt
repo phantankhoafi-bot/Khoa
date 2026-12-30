@@ -29,8 +29,8 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
 private const val TAG = "GeminiTutorService"
-private const val PRIMARY_MODEL = "gemini-4-hydrogen"
-private const val FALLBACK_MODEL = "gemini-3.5-flash-lite"
+private const val PRIMARY_MODEL = "gemini-3.5-flash-lite"
+private const val FALLBACK_MODEL = "gemini-4-hydrogen"
 private const val PRIMARY_TIMEOUT_MS = 25_000L
 private const val DEEP_PRIMARY_TIMEOUT_MS = 35_000L
 private const val FALLBACK_TIMEOUT_MS = 35_000L
@@ -49,7 +49,9 @@ private val TRANSIENT_SERVER_ERROR_PHRASES = listOf(
     "deadline exceeded",
 )
 
-class GeminiTutorService {
+class GeminiTutorService(
+    private val openRouterClient: OpenRouterClient? = null
+) {
 
     private val coreAccuracyRules = """
         QUY TẮC CHÍNH XÁC TUYỆT ĐỐI (BẮT BUỘC):
@@ -157,14 +159,14 @@ class GeminiTutorService {
     private val primaryGrammarModel by lazy {
         Firebase.ai.generativeModel(
             modelName = PRIMARY_MODEL,
-            generationConfig = grammarConfig(ThinkingLevel.LOW),
+            generationConfig = grammarConfig(ThinkingLevel.MINIMAL),
             systemInstruction = content { text(coreAccuracyRules) }
         )
     }
 
     private val deepGrammarModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = PRIMARY_MODEL,
+            modelName = FALLBACK_MODEL,
             generationConfig = grammarConfig(ThinkingLevel.HIGH),
             systemInstruction = content { text(coreAccuracyRules) }
         )
@@ -173,7 +175,7 @@ class GeminiTutorService {
     private val fallbackGrammarModel by lazy {
         Firebase.ai.generativeModel(
             modelName = FALLBACK_MODEL,
-            generationConfig = grammarConfig(ThinkingLevel.MINIMAL),
+            generationConfig = grammarConfig(ThinkingLevel.LOW),
             systemInstruction = content { text(coreAccuracyRules) }
         )
     }
@@ -181,7 +183,7 @@ class GeminiTutorService {
     private val primaryTranslateModel by lazy {
         Firebase.ai.generativeModel(
             modelName = PRIMARY_MODEL,
-            generationConfig = translationConfig(ThinkingLevel.LOW),
+            generationConfig = translationConfig(ThinkingLevel.MINIMAL),
             systemInstruction = content { text(coreAccuracyRules) }
         )
     }
@@ -189,7 +191,7 @@ class GeminiTutorService {
     private val fallbackTranslateModel by lazy {
         Firebase.ai.generativeModel(
             modelName = FALLBACK_MODEL,
-            generationConfig = translationConfig(ThinkingLevel.MINIMAL),
+            generationConfig = translationConfig(ThinkingLevel.LOW),
             systemInstruction = content { text(coreAccuracyRules) }
         )
     }
@@ -293,19 +295,53 @@ class GeminiTutorService {
             text(instruction)
         }
 
-        val primary = if (deepThinking) deepGrammarModel else primaryGrammarModel
-        val timeoutMs = if (deepThinking) DEEP_PRIMARY_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
+        val jsonString = if (image == null && openRouterClient?.isEnabledForOtherFeatures() == true) {
+            val userText = sentence.trim()
+            val orPrompt = """
+                Trình độ của người học: ${level.code} (${level.titleVi}).
+                Phân tích ngữ pháp chi tiết từng từ cho câu tiếng Phần Lan: "$userText"
+                Trả về JSON đúng cấu trúc:
+                {
+                  "extractedText": "$userText",
+                  "naturalMeaningVi": "Nghĩa tiếng Việt tự nhiên",
+                  "hasError": false,
+                  "correctedSentence": "",
+                  "errorReasonVi": "",
+                  "levelNoteVi": "Ghi chú ngữ pháp quan trọng nhất",
+                  "words": [
+                    {
+                      "formInSentence": "từ trong câu",
+                      "baseForm": "từ gốc (perusmuoto)",
+                      "wordType": "loại từ",
+                      "caseOrVerbForm": "cách hoặc dạng động từ",
+                      "ending": "đuôi biến cách hoặc Không",
+                      "consonantGradation": "biến đổi K-P-T hoặc Không",
+                      "whyUsedHere": "lý do dùng bằng tiếng Việt"
+                    }
+                  ]
+                }
+            """.trimIndent()
+            openRouterClient.completeJson(
+                systemPrompt = coreAccuracyRules,
+                userPrompt = orPrompt,
+                maxTokens = 4096,
+                timeoutMs = 45_000L
+            )
+        } else {
+            val primary = if (deepThinking) deepGrammarModel else primaryGrammarModel
+            val timeoutMs = if (deepThinking) DEEP_PRIMARY_TIMEOUT_MS else PRIMARY_TIMEOUT_MS
 
-        val jsonString = runWithFallback(
-            primary = primary,
-            fallback = fallbackGrammarModel,
-            primaryTimeoutMs = timeoutMs
-        ) { model ->
-            val buffer = StringBuilder()
-            model.generateContentStream(promptContent).collect { chunk ->
-                buffer.append(chunk.text.orEmpty())
+            runWithFallback(
+                primary = primary,
+                fallback = fallbackGrammarModel,
+                primaryTimeoutMs = timeoutMs
+            ) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(promptContent).collect { chunk ->
+                    buffer.append(chunk.text.orEmpty())
+                }
+                buffer.toString()
             }
-            buffer.toString()
         }
 
         if (jsonString.isBlank()) {
@@ -377,15 +413,56 @@ class GeminiTutorService {
             text(instruction)
         }
 
-        val jsonString = runWithFallback(
-            primary = primaryTranslateModel,
-            fallback = fallbackTranslateModel
-        ) { model ->
-            val buffer = StringBuilder()
-            model.generateContentStream(promptContent).collect { chunk ->
-                buffer.append(chunk.text.orEmpty())
+        val jsonString = if (image == null && openRouterClient?.isEnabledForOtherFeatures() == true) {
+            val trimmed = inputText.trim()
+            val orPrompt = """
+                Trình độ của người học: ${level.code} (${level.titleVi}).
+                Hướng dịch: ${direction.promptHint}
+                Nội dung cần dịch: "$trimmed"
+                Trả về JSON đúng cấu trúc:
+                {
+                  "extractedText": "$trimmed",
+                  "sourceLanguage": "fi hoặc vi",
+                  "translation": "Bản dịch tự nhiên nhất",
+                  "singleWord": false,
+                  "finnishBaseForm": "từ gốc tiếng Phần Lan",
+                  "vietnameseMeaning": "nghĩa tiếng Việt ngắn gọn",
+                  "wordType": "loại từ",
+                  "keyForms": {
+                    "category": "noun hoặc verb hoặc other",
+                    "nominative": "", "genitive": "", "partitive": "", "illative": "", "partitivePlural": "",
+                    "minaPresent": "", "minaPast": "", "pastParticiple": "", "otherNotes": ""
+                  },
+                  "standardForm": "văn viết chuẩn (kirjakieli)",
+                  "spokenForm": "văn nói (puhekieli)",
+                  "spokenNoteVi": "giải thích khác nhau giữa puhekieli và kirjakieli",
+                  "examples": [
+                    { "finnish": "ví dụ 1", "vietnamese": "dịch 1" },
+                    { "finnish": "ví dụ 2", "vietnamese": "dịch 2" }
+                  ],
+                  "hasError": false,
+                  "correctedInput": "",
+                  "errorReasonVi": "",
+                  "certaintyNoteVi": ""
+                }
+            """.trimIndent()
+            openRouterClient.completeJson(
+                systemPrompt = coreAccuracyRules,
+                userPrompt = orPrompt,
+                maxTokens = 3072,
+                timeoutMs = 40_000L
+            )
+        } else {
+            runWithFallback(
+                primary = primaryTranslateModel,
+                fallback = fallbackTranslateModel
+            ) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(promptContent).collect { chunk ->
+                    buffer.append(chunk.text.orEmpty())
+                }
+                buffer.toString()
             }
-            buffer.toString()
         }
 
         if (jsonString.isBlank()) {
@@ -450,8 +527,37 @@ class GeminiTutorService {
         level: CefrLevel,
         onPartialText: (String) -> Unit
     ): String {
-        val primary = createChatModel(PRIMARY_MODEL, ThinkingLevel.LOW, level)
-        val fallback = createChatModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, level)
+        if (image == null && openRouterClient?.isEnabledForOtherFeatures() == true) {
+            val chatSystem = """
+                Bạn là SUOMI PRO AI Coach — gia sư tiếng Phần Lan tận tâm cho người Việt (trình độ ${level.code} - ${level.titleVi}).
+                $coreAccuracyRules
+                - Trả lời tự nhiên bằng tiếng Phần Lan phù hợp trình độ ${level.code}, kèm dòng dịch ngắn bắt đầu bằng "🇻🇳 ".
+                - Nếu người học viết sai tiếng Phần Lan, sửa lại với "✅ Sửa lại:" và giải thích ngắn với "💡 Giải thích:".
+                - Kết thúc bằng 1 câu hỏi ngắn bằng tiếng Phần Lan để luyện tiếp.
+            """.trimIndent()
+            val mappedHistory = history.mapNotNull { h ->
+                val role = if (h.role == "model") "assistant" else "user"
+                val textBody = h.parts.mapNotNull { part ->
+                    (part as? com.google.firebase.ai.type.TextPart)?.text
+                }.joinToString("\n").trim()
+                if (textBody.isEmpty()) null else (role to textBody)
+            } + ("user" to userMessage.trim())
+
+            val reply = openRouterClient.completeChat(
+                systemPrompt = chatSystem,
+                historyAndUser = mappedHistory,
+                maxTokens = 1536,
+                timeoutMs = 40_000L
+            )
+            if (reply.isBlank()) {
+                throw IllegalStateException("OpenRouter chưa thể trả lời lúc này. Vui lòng thử lại.")
+            }
+            onPartialText(reply)
+            return reply
+        }
+
+        val primary = createChatModel(PRIMARY_MODEL, ThinkingLevel.MINIMAL, level)
+        val fallback = createChatModel(FALLBACK_MODEL, ThinkingLevel.LOW, level)
 
         val outboundContent = content("user") {
             if (image != null) {

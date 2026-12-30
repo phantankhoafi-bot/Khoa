@@ -35,13 +35,24 @@ import java.io.IOException
 import java.util.UUID
 
 private const val TAG_PR_AI = "PracticeService"
-private const val PR_PRIMARY_MODEL = "gemini-4-hydrogen"
-private const val PR_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+private const val PR_PRIMARY_MODEL = "gemini-3.5-flash-lite"
+private const val PR_FALLBACK_MODEL = "gemini-4-hydrogen"
 
 private const val PR_PRIMARY_TIMEOUT_MS = 32_000L
 private const val PR_FALLBACK_TIMEOUT_MS = 35_000L
+private const val SHARED_POOL_SLOTS = 3
 
-class PracticeService {
+class PracticeService(
+    private val sharedCache: SharedAiCacheRepository? = null,
+    private val openRouterClient: OpenRouterClient? = null
+) {
+    private val slotCounters = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    private fun nextSlot(bucketKey: String): Int {
+        val current = slotCounters.getOrDefault(bucketKey, 0)
+        slotCounters[bucketKey] = (current + 1) % SHARED_POOL_SLOTS
+        return current
+    }
 
     private val drillSchema: Schema = Schema.obj(
         properties = mapOf(
@@ -155,11 +166,11 @@ class PracticeService {
         3. Mỗi câu hỏi PHẢI có evidenceQuoteFi (trích đúng câu dẫn chứng trong đoạn văn) và explanationVi giải thích ngắn gọn bằng tiếng Việt.
     """.trimIndent()
 
-    private val primaryDrillModel by lazy { buildModel(PR_PRIMARY_MODEL, ThinkingLevel.LOW, drillSchema, 5120, drillSystemPrompt) }
-    private val fallbackDrillModel by lazy { buildModel(PR_FALLBACK_MODEL, ThinkingLevel.MINIMAL, drillSchema, 5120, drillSystemPrompt) }
+    private val primaryDrillModel by lazy { buildModel(PR_PRIMARY_MODEL, ThinkingLevel.MINIMAL, drillSchema, 5120, drillSystemPrompt) }
+    private val fallbackDrillModel by lazy { buildModel(PR_FALLBACK_MODEL, ThinkingLevel.LOW, drillSchema, 5120, drillSystemPrompt) }
 
-    private val primaryReadingModel by lazy { buildModel(PR_PRIMARY_MODEL, ThinkingLevel.LOW, readingSchema, 6144, readingSystemPrompt) }
-    private val fallbackReadingModel by lazy { buildModel(PR_FALLBACK_MODEL, ThinkingLevel.MINIMAL, readingSchema, 6144, readingSystemPrompt) }
+    private val primaryReadingModel by lazy { buildModel(PR_PRIMARY_MODEL, ThinkingLevel.MINIMAL, readingSchema, 6144, readingSystemPrompt) }
+    private val fallbackReadingModel by lazy { buildModel(PR_FALLBACK_MODEL, ThinkingLevel.LOW, readingSchema, 6144, readingSystemPrompt) }
 
     private fun isTransient(e: Throwable): Boolean {
         val msg = e.message.orEmpty().lowercase()
@@ -248,7 +259,57 @@ class PracticeService {
             )
         }
 
-        val jsonStr = streamWithFailover(primaryDrillModel, fallbackDrillModel, input)
+        val cacheKey = if (category != PracticeCategory.WEAKNESS_FOCUS) {
+            val slot = nextSlot("drill_${level}_${category.code}_${mode.name}")
+            SharedAiCacheKey.forPracticeDrill(category.code, mode.name, level, slot)
+        } else {
+            null
+        }
+        val cachedJson = cacheKey?.let { sharedCache?.getJson(it) }
+        val jsonStr = if (!cachedJson.isNullOrBlank()) {
+            cachedJson
+        } else {
+            val freshJson = if (openRouterClient?.isEnabledForOtherFeatures() == true) {
+                val orPrompt = """
+                    Tạo bộ ĐÚNG 8 câu bài tập ngữ pháp tiếng Phần Lan (trình độ $level):
+                    - Chuyên đề: ${category.labelVi} — $weaknessContext
+                    - Dạng câu hỏi: $modeInstruction
+                    Trả về JSON đúng cấu trúc:
+                    {
+                      "questions": [
+                        {
+                          "category": "REKTIO hoặc KPT hoặc PARTICIPLES hoặc PASSIVE",
+                          "kind": "MCQ hoặc FILL_BLANK",
+                          "promptFi": "Câu tiếng Phần Lan có chỗ trống ____",
+                          "promptViHint": "Nghĩa tiếng Việt của cả câu",
+                          "baseCue": "(từ gốc + gợi ý thì/ngôi cho FILL_BLANK)",
+                          "options": ["đáp án 1", "đáp án 2", "đáp án 3", "đáp án 4"],
+                          "correctAnswer": "đáp án đúng duy nhất",
+                          "acceptedAnswers": [],
+                          "explanationVi": "Giải thích quy tắc tiếng Việt ngắn gọn"
+                        }
+                      ]
+                    }
+                """.trimIndent()
+                openRouterClient.completeJson(
+                    systemPrompt = drillSystemPrompt,
+                    userPrompt = orPrompt,
+                    maxTokens = 4096,
+                    timeoutMs = 50_000L
+                )
+            } else {
+                streamWithFailover(primaryDrillModel, fallbackDrillModel, input)
+            }
+            if (cacheKey != null) {
+                sharedCache?.putJson(
+                    cacheKey = cacheKey,
+                    kind = SharedAiCacheKind.PRACTICE_DRILL,
+                    levelCode = level,
+                    payloadJson = freshJson
+                )
+            }
+            freshJson
+        }
         val json = JSONObject(jsonStr)
         val arr = json.optJSONArray("questions")
         val parsed = buildList {
@@ -348,7 +409,60 @@ class PracticeService {
             )
         }
 
-        val jsonStr = streamWithFailover(primaryReadingModel, fallbackReadingModel, input)
+        val cacheKey = if (cleanCustom.isEmpty()) {
+            val slot = nextSlot("reading_${level}_${topic.id}")
+            SharedAiCacheKey.forReadingPassage(topic.id, level, slot)
+        } else {
+            null
+        }
+        val cachedJson = cacheKey?.let { sharedCache?.getJson(it) }
+        val jsonStr = if (!cachedJson.isNullOrBlank()) {
+            cachedJson
+        } else {
+            val freshJson = if (openRouterClient?.isEnabledForOtherFeatures() == true) {
+                val orPrompt = """
+                    Tạo 1 bài Đọc hiểu tiếng Phần Lan chuẩn trình độ $level:
+                    - Chủ đề: $scenario
+                    Trả về JSON đúng cấu trúc:
+                    {
+                      "titleFi": "Tiêu đề tiếng Phần Lan",
+                      "titleVi": "Tiêu đề tiếng Việt",
+                      "passageFi": "Đoạn văn tiếng Phần Lan 2-3 đoạn (130-220 từ)",
+                      "summaryVi": "Tóm tắt 1-2 câu tiếng Việt",
+                      "keyVocab": [
+                        { "finnishBase": "từ gốc", "vietnamese": "nghĩa Việt", "noteVi": "ghi chú ngắn" }
+                      ],
+                      "questions": [
+                        {
+                          "questionFi": "Câu hỏi tiếng Phần Lan",
+                          "questionVi": "Dịch câu hỏi tiếng Việt",
+                          "options": ["A", "B", "C", "D"],
+                          "correctIndex": 0,
+                          "evidenceQuoteFi": "Câu trích dẫn từ bài đọc",
+                          "explanationVi": "Giải thích ngắn bằng tiếng Việt"
+                        }
+                      ]
+                    }
+                """.trimIndent()
+                openRouterClient.completeJson(
+                    systemPrompt = readingSystemPrompt,
+                    userPrompt = orPrompt,
+                    maxTokens = 4096,
+                    timeoutMs = 50_000L
+                )
+            } else {
+                streamWithFailover(primaryReadingModel, fallbackReadingModel, input)
+            }
+            if (cacheKey != null) {
+                sharedCache?.putJson(
+                    cacheKey = cacheKey,
+                    kind = SharedAiCacheKind.READING_PASSAGE,
+                    levelCode = level,
+                    payloadJson = freshJson
+                )
+            }
+            freshJson
+        }
         val json = JSONObject(jsonStr)
         val passageFi = json.optString("passageFi", "").trim()
         if (passageFi.isEmpty()) {

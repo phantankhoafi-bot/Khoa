@@ -35,14 +35,17 @@ import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 private const val TAG_YT_AI = "YouTubeLearningService"
-private const val YT_PRIMARY_MODEL = "gemini-4-hydrogen"
-private const val YT_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+private const val YT_PRIMARY_MODEL = "gemini-3.5-flash-lite"
+private const val YT_FALLBACK_MODEL = "gemini-4-hydrogen"
 
 private const val YT_PRIMARY_TIMEOUT_MS = 45_000L
 private const val YT_FALLBACK_TIMEOUT_MS = 50_000L
 private const val WORD_LOOKUP_TIMEOUT_MS = 20_000L
 
-class YouTubeLearningService {
+class YouTubeLearningService(
+    private val sharedCache: SharedAiCacheRepository? = null,
+    private val openRouterClient: OpenRouterClient? = null
+) {
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -103,12 +106,12 @@ class YouTubeLearningService {
             }
         )
 
-    private val primarySubtitleModel by lazy { buildSubtitleModel(YT_PRIMARY_MODEL, ThinkingLevel.LOW) }
-    private val fallbackSubtitleModel by lazy { buildSubtitleModel(YT_FALLBACK_MODEL, ThinkingLevel.MINIMAL) }
+    private val primarySubtitleModel by lazy { buildSubtitleModel(YT_PRIMARY_MODEL, ThinkingLevel.MINIMAL) }
+    private val fallbackSubtitleModel by lazy { buildSubtitleModel(YT_FALLBACK_MODEL, ThinkingLevel.LOW) }
 
     private val wordLookupModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = YT_FALLBACK_MODEL,
+            modelName = YT_PRIMARY_MODEL,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = wordLookupSchema
@@ -183,25 +186,38 @@ class YouTubeLearningService {
             text(instruction)
         }
 
-        val jsonStr = try {
-            withTimeout(YT_PRIMARY_TIMEOUT_MS) {
-                val sb = StringBuilder()
-                primarySubtitleModel.generateContentStream(multimodalInput).collect { chunk ->
-                    sb.append(chunk.text.orEmpty())
+        val cacheKey = SharedAiCacheKey.forYouTubeChunk(videoId, chunkIndex)
+        val cachedJson = sharedCache?.getJson(cacheKey)
+        val jsonStr = if (!cachedJson.isNullOrBlank()) {
+            cachedJson
+        } else {
+            val freshJson = try {
+                withTimeout(YT_PRIMARY_TIMEOUT_MS) {
+                    val sb = StringBuilder()
+                    primarySubtitleModel.generateContentStream(multimodalInput).collect { chunk ->
+                        sb.append(chunk.text.orEmpty())
+                    }
+                    val s = sb.toString()
+                    JSONObject(s)
+                    s
                 }
-                val s = sb.toString()
-                JSONObject(s)
-                s
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                streamFallbackSubtitles(multimodalInput)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                if (!isTransient(e)) throw e
+                Log.w(TAG_YT_AI, "Primary subtitle model failed transiently, switching to fallback", e)
+                streamFallbackSubtitles(multimodalInput)
             }
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            streamFallbackSubtitles(multimodalInput)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            if (!isTransient(e)) throw e
-            Log.w(TAG_YT_AI, "Primary subtitle model failed transiently, switching to fallback", e)
-            streamFallbackSubtitles(multimodalInput)
+            sharedCache?.putJson(
+                cacheKey = cacheKey,
+                kind = SharedAiCacheKind.YOUTUBE_CHUNK,
+                levelCode = "ALL",
+                payloadJson = freshJson
+            )
+            freshJson
         }
 
         val json = JSONObject(jsonStr)
@@ -250,21 +266,53 @@ class YouTubeLearningService {
         level: CefrLevel
     ): WordQuickLookup {
         val cleanWord = word.trim().trim { !it.isLetterOrDigit() && it != '-' && it != '\'' }
-        val prompt = """
-            Phân tích nhanh từ tiếng Phần Lan "$cleanWord" trong câu:
-            - Câu Phần Lan: "$sentenceFi"
-            - Bản dịch Việt: "$sentenceVi"
-            - Trình độ người học: ${level.code}
+        val cacheKey = SharedAiCacheKey.forWordLookup(cleanWord.ifBlank { word }, sentenceFi, level.code)
+        val cachedJson = sharedCache?.getJson(cacheKey)
 
-            Trả về dạng gốc chính xác (perusmuoto), loại từ, dạng biến cách/thì đang dùng (tuyệt đối không dịch nhầm Preesens thành "Phần trăm" — phải ghi "Thì hiện tại (Preesens)"), nghĩa tiếng Việt sát ngữ cảnh và 1 ghi chú cực ngắn (K-P-T / rektio nếu có).
-        """.trimIndent()
+        val jsonStr = if (!cachedJson.isNullOrBlank()) {
+            cachedJson
+        } else {
+            val prompt = """
+                Phân tích nhanh từ tiếng Phần Lan "$cleanWord" trong câu:
+                - Câu Phần Lan: "$sentenceFi"
+                - Bản dịch Việt: "$sentenceVi"
+                - Trình độ người học: ${level.code}
 
-        val jsonStr = withTimeout(WORD_LOOKUP_TIMEOUT_MS) {
-            val sb = StringBuilder()
-            wordLookupModel.generateContentStream(prompt).collect { chunk ->
-                sb.append(chunk.text.orEmpty())
+                Trả về JSON đúng các khóa sau:
+                {
+                  "baseForm": "dạng gốc từ điển (perusmuoto)",
+                  "wordType": "loại từ bằng tiếng Việt",
+                  "grammarForm": "dạng biến cách/thì (tuyệt đối không dịch nhầm Preesens thành Phần trăm — phải ghi Thì hiện tại (Preesens))",
+                  "vietnameseMeaning": "nghĩa tiếng Việt sát ngữ cảnh",
+                  "noteVi": "1 ghi chú cực ngắn (K-P-T / rektio nếu có)"
+                }
+            """.trimIndent()
+
+            val freshJson = if (openRouterClient?.isEnabledForOtherFeatures() == true) {
+                openRouterClient.completeJson(
+                    systemPrompt = "Bạn là từ điển ngữ pháp tiếng Phần Lan cho người Việt. Chỉ trả về JSON hợp lệ.",
+                    userPrompt = prompt,
+                    maxTokens = 768,
+                    timeoutMs = WORD_LOOKUP_TIMEOUT_MS
+                )
+            } else {
+                withTimeout(WORD_LOOKUP_TIMEOUT_MS) {
+                    val sb = StringBuilder()
+                    wordLookupModel.generateContentStream(prompt).collect { chunk ->
+                        sb.append(chunk.text.orEmpty())
+                    }
+                    val s = sb.toString()
+                    JSONObject(s)
+                    s
+                }
             }
-            sb.toString()
+            sharedCache?.putJson(
+                cacheKey = cacheKey,
+                kind = SharedAiCacheKind.WORD_LOOKUP,
+                levelCode = level.code,
+                payloadJson = freshJson
+            )
+            freshJson
         }
 
         val json = JSONObject(jsonStr)

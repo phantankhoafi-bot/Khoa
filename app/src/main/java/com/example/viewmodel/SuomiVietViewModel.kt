@@ -134,8 +134,8 @@ class SuomiVietViewModel(
     private val _sessionXp = MutableStateFlow(0)
     val sessionXp: StateFlow<Int> = _sessionXp.asStateFlow()
 
-    // --- Selected Gemini Model ---
-    private val _selectedModel = MutableStateFlow(GeminiModelOption.HYDROGEN_BALANCED)
+    // --- Selected Gemini Model (Default: Flash-Lite for speed & cost savings) ---
+    private val _selectedModel = MutableStateFlow(GeminiModelOption.FLASH_LITE)
     val selectedModel: StateFlow<GeminiModelOption> = _selectedModel.asStateFlow()
 
     // --- Article Analysis State (Tab Đọc -> Đọc báo & Mổ xẻ) ---

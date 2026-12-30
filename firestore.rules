@@ -127,5 +127,45 @@ service cloud.firestore {
         allow delete: if isOwner(userId) && isValidId(userId) && isValidId(wordId);
       }
     }
+
+    // --- Validation Helper for Shared AI Cache ---
+    function isValidSharedAiCacheEntry(data) {
+      return data.kind is string &&
+             data.kind in [
+               'sentence_analysis',
+               'youtube_chunk',
+               'word_lookup',
+               'listen_dialogue',
+               'practice_drill',
+               'reading_passage',
+               'translate_drill',
+               'writing_prompt'
+             ] &&
+             data.payloadJson is string &&
+             data.payloadJson.size() >= 2 &&
+             data.payloadJson.size() <= 80000 &&
+             data.levelCode is string &&
+             data.levelCode in ['A1', 'A2', 'B1', 'B2', 'ALL'] &&
+             data.createdBy is string &&
+             data.createdBy == request.auth.uid &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time;
+    }
+
+    // --- Collection: /shared_ai_cache/{cacheKey} ---
+    // Authenticated point-read and append-only create (no list/update/delete to prevent scraping & poisoning)
+    match /shared_ai_cache/{cacheKey} {
+      allow get: if isSignedIn() && isValidId(cacheKey);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(cacheKey) &&
+                       incoming().keys().hasAll(['kind', 'payloadJson', 'levelCode', 'createdBy', 'createdAt']) &&
+                       incoming().keys().hasOnly(['kind', 'payloadJson', 'levelCode', 'createdBy', 'createdAt']) &&
+                       isValidSharedAiCacheEntry(incoming());
+
+      allow update: if false;
+      allow delete: if false;
+    }
   }
 }
