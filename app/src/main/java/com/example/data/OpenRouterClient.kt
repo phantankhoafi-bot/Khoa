@@ -23,18 +23,25 @@ class OpenRouterApiException(
     override val message: String
 ) : IOException(message)
 
+internal data class OpenRouterChoiceResult(
+    val content: String,
+    val finishReason: String
+)
+
 /**
  * Lightweight HTTPS client for OpenRouter Chat Completions API using the user's own API key (BYOK).
- * Never logs the API key. Supports strict JSON extraction (including markdown code-fence stripping)
- * and automatic retry on transient 429/502/503 blips.
+ * Never logs the API key. Supports:
+ * - Reasoning token suppression (`reasoning.effort = minimal` / `enabled = false` with 400 fallback)
+ * - `<think>...</think>` stripping, balanced-brace JSON extraction, and trailing-comma repair
+ * - Automatic retry on transient HTTP blips (429/502/503/504) AND on truncated/malformed JSON
  */
 class OpenRouterClient(
     private val configProvider: () -> OpenRouterConfig
 ) {
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
         .build()
 
     fun currentConfig(): OpenRouterConfig = configProvider()
@@ -46,13 +53,15 @@ class OpenRouterClient(
     fun shortModelLabel(): String = currentConfig().shortModelLabel
 
     /**
-     * Calls OpenRouter requesting a JSON object response and validates/extracts clean JSON.
+     * Calls OpenRouter requesting a JSON object response, validates/repairs clean JSON,
+     * and automatically retries once with stricter compact-JSON instructions & higher token budget
+     * if the first output was truncated (`finish_reason == "length"`) or malformed.
      */
     suspend fun completeJson(
         systemPrompt: String,
         userPrompt: String,
-        maxTokens: Int = 4096,
-        timeoutMs: Long = 50_000L
+        maxTokens: Int = 6144,
+        timeoutMs: Long = 70_000L
     ): String {
         val cfg = currentConfig()
         val key = cfg.sanitizedApiKey
@@ -60,47 +69,80 @@ class OpenRouterClient(
             throw OpenRouterApiException(401, "Chưa nhập OpenRouter API key trong Cài đặt.")
         }
 
-        val jsonGuardedSystem = buildString {
-            appendLine(systemPrompt.trim())
-            appendLine()
-            append("QUAN TRỌNG: Chỉ trả về ĐÚNG 1 đối tượng JSON hợp lệ (raw JSON object), KHÔNG viết thêm chữ giải thích hay bọc trong ```json.")
-        }
+        var lastParseError: Exception? = null
 
-        val messages = listOf(
-            "system" to jsonGuardedSystem,
-            "user" to userPrompt
-        )
+        for (jsonAttempt in 0..1) {
+            val isRetry = jsonAttempt > 0
+            val attemptMaxTokens = if (isRetry) maxOf(maxTokens, 8192) else maxTokens
+            val attemptTemp = if (isRetry) 0.1 else 0.2
 
-        val rawText = try {
-            executeChatCompletion(
-                apiKey = key,
-                modelId = cfg.effectiveModelId,
-                messages = messages,
-                maxTokens = maxTokens,
-                preferJsonObject = true,
-                timeoutMs = timeoutMs
+            val jsonGuardedSystem = buildString {
+                appendLine(systemPrompt.trim())
+                appendLine()
+                append("QUAN TRỌNG: Chỉ trả về ĐÚNG 1 đối tượng JSON hợp lệ (raw JSON object), KHÔNG viết <think>, KHÔNG viết chữ giải thích, KHÔNG bọc ```json, KHÔNG để dấu phẩy thừa cuối mảng/object.")
+                if (isRetry) {
+                    append(" Giữ mọi giá trị thật NGẮN GỌN để JSON hoàn chỉnh 100% và đóng đủ ngoặc }.")
+                }
+            }
+
+            val messages = listOf(
+                "system" to jsonGuardedSystem,
+                "user" to userPrompt
             )
-        } catch (e: OpenRouterApiException) {
-            // Some open-weights / free models on OpenRouter reject response_format=json_object with HTTP 400
-            if (e.httpCode == 400) {
+
+            val choice = try {
                 executeChatCompletion(
                     apiKey = key,
                     modelId = cfg.effectiveModelId,
                     messages = messages,
-                    maxTokens = maxTokens,
-                    preferJsonObject = false,
+                    maxTokens = attemptMaxTokens,
+                    temperature = attemptTemp,
+                    preferJsonObject = true,
+                    suppressReasoning = true,
                     timeoutMs = timeoutMs
                 )
+            } catch (e: OpenRouterApiException) {
+                // Some open-weights / reasoning models reject response_format or reasoning flags with HTTP 400
+                if (e.httpCode == 400) {
+                    executeChatCompletion(
+                        apiKey = key,
+                        modelId = cfg.effectiveModelId,
+                        messages = messages,
+                        maxTokens = attemptMaxTokens,
+                        temperature = attemptTemp,
+                        preferJsonObject = false,
+                        suppressReasoning = false,
+                        timeoutMs = timeoutMs
+                    )
+                } else {
+                    throw e
+                }
+            }
+
+            val extracted = extractJsonObject(choice.content)
+            if (extracted != null) {
+                try {
+                    JSONObject(extracted)
+                    return extracted
+                } catch (e: JSONException) {
+                    lastParseError = e
+                }
             } else {
-                throw e
+                lastParseError = JSONException(
+                    if (choice.finishReason.equals("length", ignoreCase = true)) {
+                        "Phản hồi OpenRouter bị cắt ngang do quá dài."
+                    } else {
+                        "OpenRouter không trả về JSON hợp lệ."
+                    }
+                )
+            }
+
+            if (jsonAttempt == 0) {
+                delay(650L)
             }
         }
 
-        val extracted = extractJsonObject(rawText)
-            ?: throw JSONException("OpenRouter không trả về JSON hợp lệ.")
-        // Verify valid JSON structure before returning
-        JSONObject(extracted)
-        return extracted
+        throw lastParseError ?: JSONException("OpenRouter trả về JSON chưa trọn vẹn.")
     }
 
     /**
@@ -110,7 +152,7 @@ class OpenRouterClient(
         systemPrompt: String,
         historyAndUser: List<Pair<String, String>>,
         maxTokens: Int = 2048,
-        timeoutMs: Long = 45_000L
+        timeoutMs: Long = 50_000L
     ): String {
         val cfg = currentConfig()
         val key = cfg.sanitizedApiKey
@@ -121,14 +163,17 @@ class OpenRouterClient(
             if (systemPrompt.isNotBlank()) add("system" to systemPrompt)
             addAll(historyAndUser)
         }
-        return executeChatCompletion(
+        val choice = executeChatCompletion(
             apiKey = key,
             modelId = cfg.effectiveModelId,
             messages = messages,
             maxTokens = maxTokens,
+            temperature = 0.35,
             preferJsonObject = false,
+            suppressReasoning = false,
             timeoutMs = timeoutMs
         )
+        return stripThinkBlocks(choice.content).ifBlank { choice.content }
     }
 
     /**
@@ -142,16 +187,19 @@ class OpenRouterClient(
         }
         val startMs = System.currentTimeMillis()
         return try {
-            val reply = executeChatCompletion(
+            val choice = executeChatCompletion(
                 apiKey = cleanKey,
                 modelId = cleanModel,
                 messages = listOf("user" to "Reply with exactly: OK"),
-                maxTokens = 16,
+                maxTokens = 32,
+                temperature = 0.0,
                 preferJsonObject = false,
-                timeoutMs = 20_000L
+                suppressReasoning = false,
+                timeoutMs = 22_000L
             )
             val elapsedMs = System.currentTimeMillis() - startMs
-            Result.success("Kết nối OpenRouter thành công (${cleanModel.substringAfter('/')}, ${elapsedMs}ms · \"${reply.take(24)}\").")
+            val preview = stripThinkBlocks(choice.content).ifBlank { "OK" }.take(24)
+            Result.success("Kết nối OpenRouter thành công (${cleanModel.substringAfter('/')}, ${elapsedMs}ms · \"$preview\").")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -164,19 +212,30 @@ class OpenRouterClient(
         modelId: String,
         messages: List<Pair<String, String>>,
         maxTokens: Int,
+        temperature: Double,
         preferJsonObject: Boolean,
+        suppressReasoning: Boolean,
         timeoutMs: Long
-    ): String = withTimeout(timeoutMs) {
+    ): OpenRouterChoiceResult = withTimeout(timeoutMs) {
         withContext(Dispatchers.IO) {
             var lastError: Exception? = null
-            for (attempt in 0..1) {
+            for (attempt in 0..2) {
                 try {
                     val bodyJson = JSONObject().apply {
                         put("model", modelId)
                         put("max_tokens", maxTokens)
-                        put("temperature", 0.25)
+                        put("temperature", temperature)
                         if (preferJsonObject) {
                             put("response_format", JSONObject().put("type", "json_object"))
+                        }
+                        if (suppressReasoning) {
+                            // OpenRouter unified reasoning parameter: keep reasoning out of content & minimal
+                            put(
+                                "reasoning",
+                                JSONObject()
+                                    .put("exclude", true)
+                                    .put("effort", "minimal")
+                            )
                         }
                         val msgArr = JSONArray()
                         messages.forEach { (role, content) ->
@@ -205,72 +264,168 @@ class OpenRouterClient(
                             val providerMsg = extractProviderError(respBody)
                             val retryable = code == 429 || code == 502 || code == 503 || code == 504
                             val ex = OpenRouterApiException(code, mapHttpErrorToVi(code, modelId, providerMsg))
-                            if (retryable && attempt == 0) {
+                            if (retryable && attempt < 2) {
                                 lastError = ex
                             } else {
                                 throw ex
                             }
                         } else {
-                            val contentText = parseChoiceContent(respBody)
-                            if (contentText.isNotBlank()) {
-                                return@withContext contentText
+                            val parsed = parseChoiceResult(respBody)
+                            if (parsed.content.isNotBlank()) {
+                                return@withContext parsed
                             }
-                            throw OpenRouterApiException(502, "OpenRouter trả về nội dung trống. Hãy thử lại.")
+                            // Some reasoning models exhaust max_tokens inside reasoning and emit empty content
+                            val emptyErr = if (parsed.finishReason.equals("length", ignoreCase = true)) {
+                                JSONException("Model dùng hết token suy nghĩ trước khi xuất JSON.")
+                            } else {
+                                OpenRouterApiException(502, "OpenRouter trả về nội dung trống. Hãy thử lại.")
+                            }
+                            if (attempt < 2) {
+                                lastError = emptyErr
+                            } else {
+                                throw emptyErr
+                            }
                         }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: OpenRouterApiException) {
-                    if (attempt == 1 || e.httpCode !in setOf(429, 502, 503, 504)) {
+                    if (attempt >= 2 || e.httpCode !in setOf(429, 502, 503, 504)) {
                         throw e
                     }
                     lastError = e
                 } catch (e: IOException) {
-                    if (attempt == 1) throw e
+                    if (attempt >= 2) throw e
                     lastError = e
                 }
-                delay(700L)
+                // Progressive backoff: 900ms -> 2000ms for 429/5xx stability
+                val backoffMs = if (attempt == 0) 900L else 2000L
+                delay(backoffMs)
             }
             throw lastError ?: OpenRouterApiException(503, "Không kết nối được OpenRouter. Vui lòng thử lại.")
         }
     }
 
     companion object {
-        private val CODE_FENCE_REGEX = Regex("^```(?:json)?\\s*([\\s\\S]*?)\\s*```$", RegexOption.IGNORE_CASE)
+        private val THINK_BLOCK_REGEX = Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE)
+        private val UNCLOSED_THINK_REGEX = Regex("<think>[\\s\\S]*$", RegexOption.IGNORE_CASE)
+        private val CODE_FENCE_REGEX = Regex("```(?:json)?\\s*([\\s\\S]*?)\\s*```", RegexOption.IGNORE_CASE)
+        private val TRAILING_COMMA_REGEX = Regex(",\\s*([}\\]])")
 
+        fun stripThinkBlocks(raw: String): String {
+            if (!raw.contains("<think>", ignoreCase = true)) return raw.trim()
+            val withoutClosed = THINK_BLOCK_REGEX.replace(raw, "")
+            val withoutUnclosed = UNCLOSED_THINK_REGEX.replace(withoutClosed, "")
+            return withoutUnclosed.trim()
+        }
+
+        /**
+         * Extracts the first valid balanced JSON object from raw model output:
+         * 1) Strips `<think>...</think>` reasoning blocks (Qwen3/4, DeepSeek-R1, etc.)
+         * 2) Unwraps markdown ```json ... ``` fences if present
+         * 3) Uses a quote-aware balanced-brace scanner so stray `{`/`}` in text won't corrupt extraction
+         * 4) Repairs trailing commas before `}` or `]`
+         */
         fun extractJsonObject(raw: String): String? {
-            val trimmed = raw.trim()
-            if (trimmed.isEmpty()) return null
+            val cleaned = stripThinkBlocks(raw)
+            if (cleaned.isEmpty()) return null
 
-            val unfenced = CODE_FENCE_REGEX.matchEntire(trimmed)?.groupValues?.getOrNull(1)?.trim() ?: trimmed
-            if (unfenced.startsWith("{") && unfenced.endsWith("}")) {
-                return unfenced
+            val candidatePool = buildList {
+                CODE_FENCE_REGEX.findAll(cleaned).forEach { match ->
+                    val inside = match.groupValues.getOrNull(1)?.trim().orEmpty()
+                    if (inside.isNotEmpty()) add(inside)
+                }
+                add(cleaned)
             }
 
-            val firstBrace = unfenced.indexOf('{')
-            val lastBrace = unfenced.lastIndexOf('}')
+            for (candidate in candidatePool) {
+                val balanced = findFirstBalancedJsonObject(candidate) ?: continue
+                val repaired = repairMinorJsonQuirks(balanced)
+                if (isValidJsonObject(repaired)) return repaired
+            }
+
+            // Last-resort fallback: outer braces with repair
+            val firstBrace = cleaned.indexOf('{')
+            val lastBrace = cleaned.lastIndexOf('}')
             if (firstBrace >= 0 && lastBrace > firstBrace) {
-                return unfenced.substring(firstBrace, lastBrace + 1).trim()
+                val sliced = repairMinorJsonQuirks(cleaned.substring(firstBrace, lastBrace + 1).trim())
+                if (isValidJsonObject(sliced)) return sliced
             }
             return null
         }
 
-        internal fun parseChoiceContent(responseBody: String): String {
+        private fun findFirstBalancedJsonObject(text: String): String? {
+            var start = -1
+            var depth = 0
+            var inString = false
+            var escaped = false
+
+            for (i in text.indices) {
+                val c = text[i]
+                if (inString) {
+                    if (escaped) {
+                        escaped = false
+                    } else if (c == '\\') {
+                        escaped = true
+                    } else if (c == '"') {
+                        inString = false
+                    }
+                    continue
+                }
+                when (c) {
+                    '"' -> if (start >= 0) inString = true
+                    '{' -> {
+                        if (depth == 0) start = i
+                        depth++
+                    }
+                    '}' -> {
+                        if (depth > 0) {
+                            depth--
+                            if (depth == 0 && start >= 0) {
+                                return text.substring(start, i + 1).trim()
+                            }
+                        }
+                    }
+                }
+            }
+            return null
+        }
+
+        internal fun repairMinorJsonQuirks(jsonCandidate: String): String {
+            // Remove BOM if present and fix trailing commas like `{"a": 1,}` or `[1, 2,]`
+            val noBom = jsonCandidate.removePrefix("\uFEFF").trim()
+            return TRAILING_COMMA_REGEX.replace(noBom, "$1")
+        }
+
+        private fun isValidJsonObject(candidate: String): Boolean =
+            runCatching { JSONObject(candidate); true }.getOrDefault(false)
+
+        internal fun parseChoiceContent(responseBody: String): String =
+            parseChoiceResult(responseBody).content
+
+        internal fun parseChoiceResult(responseBody: String): OpenRouterChoiceResult {
             val root = JSONObject(responseBody)
-            val choices = root.optJSONArray("choices") ?: return ""
-            val first = choices.optJSONObject(0) ?: return ""
-            val msg = first.optJSONObject("message") ?: return ""
-            val rawContent = msg.opt("content") ?: return ""
-            return when (rawContent) {
+            val choices = root.optJSONArray("choices") ?: return OpenRouterChoiceResult("", "")
+            val first = choices.optJSONObject(0) ?: return OpenRouterChoiceResult("", "")
+            val finishReason = first.optString("finish_reason", "").trim()
+            val msg = first.optJSONObject("message") ?: return OpenRouterChoiceResult("", finishReason)
+            val rawContent = msg.opt("content")
+            val text = when (rawContent) {
+                null, JSONObject.NULL -> ""
                 is String -> rawContent.trim()
                 is JSONArray -> buildString {
                     for (i in 0 until rawContent.length()) {
                         val part = rawContent.optJSONObject(i) ?: continue
+                        val type = part.optString("type", "")
+                        if (type.equals("reasoning", ignoreCase = true) || type.equals("thinking", ignoreCase = true)) {
+                            continue
+                        }
                         append(part.optString("text", ""))
                     }
                 }.trim()
                 else -> rawContent.toString().trim()
             }
+            return OpenRouterChoiceResult(content = text, finishReason = finishReason)
         }
 
         private fun extractProviderError(responseBody: String): String {

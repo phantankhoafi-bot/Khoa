@@ -195,10 +195,12 @@ fun SentenceAnalysisCard(
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = if (slot.status == SentenceAnalysisStatus.VERIFYING_PASS_2) {
-                                "🛡️ Bước 2/2: AI kiểm duyệt nhanh từ gốc & K-P-T..."
-                            } else {
-                                "⛏️ Bước 1/2: Đang đào cấu trúc & phân tích từng từ..."
+                            text = slot.stageMessage.ifBlank {
+                                if (slot.status == SentenceAnalysisStatus.VERIFYING_PASS_2) {
+                                    "🛡️ Bước 2/2: AI kiểm duyệt nhanh từ gốc & K-P-T..."
+                                } else {
+                                    "⛏️ Đang đào cấu trúc & phân tích từng từ..."
+                                }
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = VoxelDiamond

@@ -254,10 +254,41 @@ class DeepArticleAnalyzerService(
         throw lastError ?: IllegalStateException("Không nhận được phản hồi JSON hợp lệ từ AI.")
     }
 
+    fun isOpenRouterActive(): Boolean = openRouterClient?.isEnabledForArticleAnalysis() == true
+
+    fun activeEngineLabel(selectedModel: GeminiModelOption): String =
+        if (isOpenRouterActive() && openRouterClient != null) {
+            "🔑 OpenRouter · ${openRouterClient.shortModelLabel()}"
+        } else {
+            selectedModel.displayNameVi
+        }
+
+    /**
+     * Fast cache-only lookup (0 AI calls) used for instant pre-pass before launching batch AI workers.
+     */
+    suspend fun checkCachedAnalysis(
+        sentence: String,
+        level: CefrLevel,
+        selectedModel: GeminiModelOption
+    ): DeepSentenceAnalysis? {
+        val cache = sharedCache ?: return null
+        val isCostSavingSinglePass = isOpenRouterActive() || selectedModel == GeminiModelOption.FLASH_LITE
+        val deepKey = SharedAiCacheKey.forSentenceAnalysis(sentence, level.code, deepVerified = true)
+        val fastKey = SharedAiCacheKey.forSentenceAnalysis(sentence, level.code, deepVerified = false)
+        val cachedJson = cache.getJson(deepKey)
+            ?: if (isCostSavingSinglePass) cache.getJson(fastKey) else null
+        if (cachedJson.isNullOrBlank()) return null
+        return runCatching {
+            val parsed = parseCachedAnalysisJson(sentence, cachedJson)
+            if (parsed.naturalTranslationVi.isBlank() || parsed.words.isEmpty()) null else parsed
+        }.getOrNull()
+    }
+
     suspend fun analyzeSentenceTwoPass(
         sentence: String,
         level: CefrLevel,
         selectedModel: GeminiModelOption,
+        skipCache: Boolean = false,
         onStageChanged: (String) -> Unit
     ): DeepSentenceAnalysis {
         val useOpenRouter = openRouterClient?.isEnabledForArticleAnalysis() == true
@@ -266,13 +297,16 @@ class DeepArticleAnalyzerService(
         val fastKey = SharedAiCacheKey.forSentenceAnalysis(sentence, level.code, deepVerified = false)
 
         // Strategy 1: Reuse shared cloud cache (0 API calls!)
-        sharedCache?.let { cache ->
-            val cachedJson = cache.getJson(deepKey)
-                ?: if (isCostSavingSinglePass) cache.getJson(fastKey) else null
+        if (!skipCache && sharedCache != null) {
+            val cachedJson = sharedCache.getJson(deepKey)
+                ?: if (isCostSavingSinglePass) sharedCache.getJson(fastKey) else null
             if (!cachedJson.isNullOrBlank()) {
                 runCatching {
                     onStageChanged("⚡ Lấy từ bộ nhớ dùng chung (0 lượt AI)...")
-                    return parseCachedAnalysisJson(sentence, cachedJson)
+                    val cached = parseCachedAnalysisJson(sentence, cachedJson)
+                    if (cached.naturalTranslationVi.isNotBlank() && cached.words.isNotEmpty()) {
+                        return cached
+                    }
                 }.onFailure {
                     Log.w(TAG, "Cached sentence analysis malformed; regenerating", it)
                 }
@@ -285,61 +319,73 @@ class DeepArticleAnalyzerService(
             onStageChanged("🔑 Đang mổ xẻ qua $orModelLabel...")
             val openRouterPrompt = """
                 Trình độ học viên: ${level.code} (${level.titleVi}).
-                Mổ xẻ gọn gàng, chính xác câu tiếng Phần Lan sau (KHÔNG bỏ sót từ nào, KHÔNG dài dòng):
+                Mổ xẻ gọn gàng, chính xác câu tiếng Phần Lan sau (KHÔNG bỏ sót từ nào, mỗi trường viết THẬT NGẮN GỌN để JSON gọn và hoàn chỉnh):
                 "$sentence"
 
-                Trả về ĐÚNG cấu trúc JSON sau:
+                Trả về ĐÚNG 1 JSON object theo mẫu sau (không bọc markdown, không giải thích ngoài JSON):
                 {
                   "naturalTranslationVi": "Dịch tiếng Việt tự nhiên, sát nghĩa",
                   "structure": {
                     "sentenceType": "Loại câu ngắn gọn",
-                    "clauses": ["Mệnh đề / cụm chính"],
+                    "clauses": ["Tối đa 2 mệnh đề chính ngắn gọn"],
                     "subject": "Chủ ngữ",
-                    "verbChain": "Động từ / chuỗi động từ chính",
-                    "obj": "Tân ngữ (hoặc chuỗi rỗng)",
-                    "adverbials": "Trạng ngữ (hoặc chuỗi rỗng)"
+                    "verbChain": "Động từ chính",
+                    "obj": "Tân ngữ (hoặc \"\")",
+                    "adverbials": "Trạng ngữ (hoặc \"\")"
                   },
                   "words": [
                     {
                       "index": 0,
                       "wordInSentence": "Từ trong câu (bỏ dấu câu cuối)",
                       "baseForm": "1 từ gốc từ điển duy nhất (perusmuoto)",
-                      "wordType": "Loại từ tiếng Việt ngắn gọn",
+                      "wordType": "Loại từ ngắn gọn",
                       "stem": "Thân từ (vartalo)",
                       "endings": ["-ssa"],
-                      "grammarForm": "Cách / thì / ngôi chính xác (vd: Thì hiện tại (Preesens), Inessiivi số ít (-ssa) — TUYỆT ĐỐI không viết 'Phần trăm')",
-                      "consonantGradation": "Biến đổi K-P-T nếu có, không thì ghi 'Không'",
-                      "causedByWord": "Từ gây ra dạng này (3-8 từ)",
-                      "whyUsedHere": "Lý do dùng dạng này (1 câu ngắn gọn)",
-                      "similarExample": "1 ví dụ ngắn cùng cấu trúc (Phần Lan + Việt)",
-                      "vietnameseGloss": "Nghĩa tiếng Việt ngắn gọn",
+                      "grammarForm": "Cách/thì/ngôi chuẩn (vd: Thì hiện tại (Preesens), Inessiivi số ít (-ssa) — CẤM viết 'Phần trăm')",
+                      "consonantGradation": "Biến đổi K-P-T hoặc 'Không'",
+                      "causedByWord": "Từ gây ra dạng này (3-6 từ)",
+                      "whyUsedHere": "Lý do ngắn gọn (tối đa 16 từ)",
+                      "similarExample": "1 cụm/câu ngắn tương tự (FI - VI)",
+                      "vietnameseGloss": "Nghĩa ngắn gọn",
                       "uncertain": false
                     }
                   ]
                 }
             """.trimIndent()
 
-            val orJson = openRouterClient.completeJson(
-                systemPrompt = pass1SystemPrompt,
-                userPrompt = openRouterPrompt,
-                maxTokens = 4096,
-                timeoutMs = 55_000L
-            )
-            val parsed = parsePass1Json(
-                originalSentence = sentence,
-                jsonString = orJson,
-                modelUsedLabel = orModelLabel
-            ).copy(
-                verifiedBySecondPass = false,
-                verificationNoteVi = "🔑 Mổ xẻ bằng $orModelLabel (đã lưu bộ nhớ dùng chung)."
-            )
-            sharedCache?.putJson(
-                cacheKey = fastKey,
-                kind = SharedAiCacheKind.SENTENCE_ANALYSIS,
-                levelCode = level.code,
-                payloadJson = serializeAnalysisForCache(parsed)
-            )
-            return parsed
+            var lastParseErr: Exception? = null
+            for (completenessAttempt in 0..1) {
+                if (completenessAttempt == 1) {
+                    onStageChanged("🔁 Đang hoàn thiện lại JSON qua $orModelLabel...")
+                }
+                val orJson = openRouterClient.completeJson(
+                    systemPrompt = pass1SystemPrompt,
+                    userPrompt = openRouterPrompt,
+                    maxTokens = 8192,
+                    timeoutMs = 75_000L
+                )
+                val parsed = parsePass1Json(
+                    originalSentence = sentence,
+                    jsonString = orJson,
+                    modelUsedLabel = orModelLabel
+                )
+                if (parsed.naturalTranslationVi.isNotBlank() && parsed.words.isNotEmpty()) {
+                    val finalized = parsed.copy(
+                        verifiedBySecondPass = false,
+                        verificationNoteVi = "🔑 Mổ xẻ bằng $orModelLabel (đã lưu bộ nhớ dùng chung)."
+                    )
+                    sharedCache?.putJson(
+                        cacheKey = fastKey,
+                        kind = SharedAiCacheKind.SENTENCE_ANALYSIS,
+                        levelCode = level.code,
+                        payloadJson = serializeAnalysisForCache(finalized)
+                    )
+                    return finalized
+                }
+                lastParseErr = JSONException("JSON thiếu bản dịch hoặc danh sách từ.")
+                if (completenessAttempt == 0) delay(500L)
+            }
+            throw lastParseErr ?: JSONException("OpenRouter trả về phân tích chưa đầy đủ.")
         }
 
         val stageLabel = if (isCostSavingSinglePass) {

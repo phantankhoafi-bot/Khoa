@@ -17,6 +17,7 @@ import com.example.data.currentLocalDateKey
 import com.example.data.currentLocalDayStartMs
 import com.example.data.splitFinnishSentences
 import com.example.model.ArticleAnalysisProgress
+import com.example.model.BatchAnalysisMode
 import com.example.model.CefrLevel
 import com.example.model.ChatMessage
 import com.example.model.ComicChapter
@@ -45,6 +46,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -62,10 +64,10 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val TAG = "SuomiProVM"
 private const val STOP_TIMEOUT_MS = 5000L
-private const val MAX_CONCURRENT_SENTENCES = 3
 
 class SuomiVietViewModel(
     private val firestoreRepository: FirestoreRepository,
@@ -137,6 +139,10 @@ class SuomiVietViewModel(
     // --- Selected Gemini Model (Default: Flash-Lite for speed & cost savings) ---
     private val _selectedModel = MutableStateFlow(GeminiModelOption.FLASH_LITE)
     val selectedModel: StateFlow<GeminiModelOption> = _selectedModel.asStateFlow()
+
+    // --- Batch Concurrency Mode (Default: 2 paced streams + auto sequential rescue pass) ---
+    private val _batchAnalysisMode = MutableStateFlow(BatchAnalysisMode.STABLE_2)
+    val batchAnalysisMode: StateFlow<BatchAnalysisMode> = _batchAnalysisMode.asStateFlow()
 
     // --- Article Analysis State (Tab Đọc -> Đọc báo & Mổ xẻ) ---
     private val _articleUrl = MutableStateFlow("")
@@ -254,6 +260,11 @@ class SuomiVietViewModel(
         _snackbarMessage.tryEmit("Đã chọn mô hình: ${option.displayNameVi}")
     }
 
+    fun setBatchAnalysisMode(mode: BatchAnalysisMode) {
+        _batchAnalysisMode.value = mode
+        _snackbarMessage.tryEmit("Chế độ mổ xẻ: ${mode.shortLabelVi}")
+    }
+
     fun setComicStyle(style: ComicStyle) {
         _selectedComicStyle.value = style
     }
@@ -329,7 +340,12 @@ class SuomiVietViewModel(
         }
 
         batchAnalysisJob = viewModelScope.launch {
-            runIndicesConcurrently(sentences.indices.toList(), sentences.size)
+            runIndicesConcurrently(
+                indices = sentences.indices.toList(),
+                total = sentences.size,
+                mode = _batchAnalysisMode.value,
+                allowAutoRescue = true
+            )
         }
     }
 
@@ -343,6 +359,7 @@ class SuomiVietViewModel(
     fun retrySentence(index: Int) {
         val current = _sentenceSlots.value
         if (index !in current.indices) return
+        val forceFresh = current[index].analysis != null
         viewModelScope.launch {
             _analysisProgress.update {
                 it.copy(
@@ -351,15 +368,18 @@ class SuomiVietViewModel(
                     currentStageVi = "Đang mổ xẻ lại câu ${index + 1}..."
                 )
             }
-            analyzeSingleSlotInternal(index)
-            val doneCount = _sentenceSlots.value.count {
-                it.status == SentenceAnalysisStatus.DONE || it.status == SentenceAnalysisStatus.ERROR
-            }
+            analyzeSingleSlotInternal(index, skipCache = forceFresh)
+            val successCount = _sentenceSlots.value.count { it.status == SentenceAnalysisStatus.DONE }
+            val failedCount = _sentenceSlots.value.count { it.status == SentenceAnalysisStatus.ERROR }
             _analysisProgress.update {
                 it.copy(
-                    completedSentences = doneCount,
+                    completedSentences = successCount,
                     isRunning = false,
-                    currentStageVi = "Đã cập nhật câu ${index + 1}."
+                    currentStageVi = if (failedCount == 0) {
+                        "💎 Đã cập nhật câu ${index + 1} · Hoàn tất $successCount/${it.totalSentences} câu!"
+                    } else {
+                        "Đã cập nhật câu ${index + 1} · Còn $failedCount câu lỗi."
+                    }
                 )
             }
         }
@@ -374,32 +394,132 @@ class SuomiVietViewModel(
         batchAnalysisJob?.cancel()
         val total = _sentenceSlots.value.size
         batchAnalysisJob = viewModelScope.launch {
-            runIndicesConcurrently(failedIndices, total)
+            // Manual retry of failed sentences runs 1-by-1 sequentially for highest reliability
+            runIndicesConcurrently(
+                indices = failedIndices,
+                total = total,
+                mode = BatchAnalysisMode.SEQUENTIAL_1,
+                allowAutoRescue = false
+            )
         }
     }
 
-    private suspend fun runIndicesConcurrently(indices: List<Int>, total: Int) {
+    private suspend fun runIndicesConcurrently(
+        indices: List<Int>,
+        total: Int,
+        mode: BatchAnalysisMode,
+        allowAutoRescue: Boolean
+    ) {
+        val level = activeLevel.value
+        val model = _selectedModel.value
+        val engineLabel = deepArticleAnalyzer.activeEngineLabel(model)
+
+        // Phase 1: Instant shared-cache pre-pass (0 AI calls, populates cached cards immediately)
         _analysisProgress.value = ArticleAnalysisProgress(
             totalSentences = total,
             completedSentences = _sentenceSlots.value.count { it.status == SentenceAnalysisStatus.DONE },
             currentSentenceNumber = indices.firstOrNull()?.plus(1) ?: 1,
-            currentStageVi = "⚡ Đang chạy đồng loạt ${indices.size} câu (${MAX_CONCURRENT_SENTENCES} luồng)...",
+            currentStageVi = "⚡ Đang kiểm tra bộ nhớ dùng chung cho ${indices.size} câu...",
             isRunning = true
         )
 
-        val semaphore = Semaphore(MAX_CONCURRENT_SENTENCES)
-        coroutineScope {
+        val uncachedIndices = mutableListOf<Int>()
+        val cacheSemaphore = Semaphore(6)
+        val cacheResults = coroutineScope {
             indices.map { idx ->
                 async {
-                    semaphore.withPermit {
-                        analyzeSingleSlotInternal(idx)
-                        val doneCount = _sentenceSlots.value.count {
-                            it.status == SentenceAnalysisStatus.DONE || it.status == SentenceAnalysisStatus.ERROR
+                    cacheSemaphore.withPermit {
+                        val sentence = _sentenceSlots.value.getOrNull(idx)?.originalSentence.orEmpty()
+                        val cached = if (sentence.isNotBlank()) {
+                            deepArticleAnalyzer.checkCachedAnalysis(sentence, level, model)
+                        } else {
+                            null
                         }
+                        idx to cached
+                    }
+                }
+            }.awaitAll()
+        }
+
+        var cacheHitCount = 0
+        cacheResults.forEach { (idx, cached) ->
+            if (cached != null) {
+                cacheHitCount++
+                updateSlot(idx) {
+                    it.copy(
+                        status = SentenceAnalysisStatus.DONE,
+                        analysis = cached,
+                        errorMessage = null,
+                        stageMessage = ""
+                    )
+                }
+                awardXp(15)
+            } else {
+                uncachedIndices.add(idx)
+            }
+        }
+
+        val afterCacheDone = _sentenceSlots.value.count { it.status == SentenceAnalysisStatus.DONE }
+        if (uncachedIndices.isEmpty()) {
+            _analysisProgress.update {
+                it.copy(
+                    completedSentences = afterCacheDone,
+                    currentStageVi = "⚡ Tải tức thì $afterCacheDone/$total câu từ bộ nhớ chung (0 lượt AI)!",
+                    isRunning = false
+                )
+            }
+            return
+        }
+
+        // Phase 2: Paced concurrent AI wave with adaptive cooldown on errors
+        _analysisProgress.update {
+            it.copy(
+                completedSentences = afterCacheDone,
+                currentSentenceNumber = uncachedIndices.first() + 1,
+                currentStageVi = if (cacheHitCount > 0) {
+                    "⚡ Có sẵn $cacheHitCount câu · Đang mổ xẻ ${uncachedIndices.size} câu qua $engineLabel (${mode.concurrency} luồng)..."
+                } else {
+                    "⚡ Đang mổ xẻ ${uncachedIndices.size} câu qua $engineLabel (${mode.concurrency} luồng)..."
+                }
+            )
+        }
+
+        val semaphore = Semaphore(mode.concurrency)
+        val errorStreak = AtomicInteger(0)
+        coroutineScope {
+            uncachedIndices.mapIndexed { order, idx ->
+                async {
+                    // Gentle launch stagger so simultaneous HTTP calls don't burst-hit provider rate limits
+                    if (order > 0 && mode.concurrency > 1 && order < mode.concurrency) {
+                        delay(order * mode.launchStaggerMs)
+                    }
+                    semaphore.withPermit {
+                        // Adaptive pacing: slow down automatically if upstream starts dropping/throttling
+                        val recentErrors = errorStreak.get()
+                        if (recentErrors > 0) {
+                            delay((recentErrors.coerceAtMost(3) * 600L))
+                        } else if (order >= mode.concurrency && mode.launchStaggerMs > 0L) {
+                            delay(mode.launchStaggerMs)
+                        }
+
+                        val ok = analyzeSingleSlotInternal(idx, skipCache = false)
+                        if (ok) {
+                            errorStreak.updateAndGet { (it - 1).coerceAtLeast(0) }
+                        } else {
+                            errorStreak.incrementAndGet()
+                        }
+
+                        val successNow = _sentenceSlots.value.count { it.status == SentenceAnalysisStatus.DONE }
+                        val failedNow = _sentenceSlots.value.count { it.status == SentenceAnalysisStatus.ERROR }
                         _analysisProgress.update {
                             it.copy(
-                                completedSentences = doneCount,
-                                currentStageVi = "⚡ Đã xong $doneCount/$total câu..."
+                                completedSentences = successNow,
+                                currentSentenceNumber = idx + 1,
+                                currentStageVi = if (failedNow == 0) {
+                                    "⚡ Đã xong $successNow/$total câu ($engineLabel)..."
+                                } else {
+                                    "⚡ Xong $successNow/$total câu · $failedNow câu sẽ tự cứu cuối vòng..."
+                                }
                             )
                         }
                     }
@@ -407,38 +527,85 @@ class SuomiVietViewModel(
             }.awaitAll()
         }
 
+        // Phase 3: Automatic 1-by-1 sequential rescue pass for any sentence that failed in the concurrent wave
+        if (allowAutoRescue) {
+            val failedToRescue = _sentenceSlots.value
+                .filter { it.status == SentenceAnalysisStatus.ERROR }
+                .map { it.index }
+
+            if (failedToRescue.isNotEmpty()) {
+                _analysisProgress.update {
+                    it.copy(
+                        currentStageVi = "🛡️ Tự cứu ${failedToRescue.size} câu bị rớt (chạy tuần tự 1 luồng cho ổn định)..."
+                    )
+                }
+                delay(1200L)
+                for ((pos, idx) in failedToRescue.withIndex()) {
+                    _analysisProgress.update {
+                        it.copy(
+                            currentSentenceNumber = idx + 1,
+                            currentStageVi = "🛡️ Đang tự cứu câu ${idx + 1} (${pos + 1}/${failedToRescue.size} · 1 luồng ổn định)..."
+                        )
+                    }
+                    analyzeSingleSlotInternal(idx, skipCache = false, rescueMode = true)
+                    val successNow = _sentenceSlots.value.count { it.status == SentenceAnalysisStatus.DONE }
+                    _analysisProgress.update {
+                        it.copy(completedSentences = successNow)
+                    }
+                    if (pos < failedToRescue.lastIndex) {
+                        delay(750L)
+                    }
+                }
+            }
+        }
+
         val failedCount = _sentenceSlots.value.count { it.status == SentenceAnalysisStatus.ERROR }
         val successCount = _sentenceSlots.value.count { it.status == SentenceAnalysisStatus.DONE }
         _analysisProgress.update {
             it.copy(
-                completedSentences = total,
+                completedSentences = successCount,
                 currentStageVi = if (failedCount == 0) {
-                    "💎 Hoàn tất đồng loạt cả $successCount câu! (+${successCount * 15} XP)"
+                    "💎 Hoàn tất trọn vẹn cả $successCount/$total câu! (+${successCount * 15} XP)"
                 } else {
-                    "Xong $successCount/$total câu · $failedCount câu tạm lỗi (bấm Thử lại)."
+                    "Xong $successCount/$total câu · Còn $failedCount câu lỗi (bấm Thử lại tuần tự)."
                 },
                 isRunning = false
             )
         }
     }
 
-    private suspend fun analyzeSingleSlotInternal(index: Int) {
-        val slot = _sentenceSlots.value.getOrNull(index) ?: return
+    private suspend fun analyzeSingleSlotInternal(
+        index: Int,
+        skipCache: Boolean = false,
+        rescueMode: Boolean = false
+    ): Boolean {
+        val slot = _sentenceSlots.value.getOrNull(index) ?: return false
+        val initialStage = if (rescueMode) {
+            "🛡️ Đang tự cứu câu ${index + 1} (chế độ 1 luồng ổn định)..."
+        } else {
+            "⏳ Đang phân tích cấu trúc & từng từ..."
+        }
         updateSlot(index) {
-            it.copy(status = SentenceAnalysisStatus.ANALYZING_PASS_1, errorMessage = null)
+            it.copy(
+                status = SentenceAnalysisStatus.ANALYZING_PASS_1,
+                errorMessage = null,
+                stageMessage = initialStage
+            )
         }
 
-        try {
+        return try {
             val result = deepArticleAnalyzer.analyzeSentenceTwoPass(
                 sentence = slot.originalSentence,
                 level = activeLevel.value,
                 selectedModel = _selectedModel.value,
+                skipCache = skipCache,
                 onStageChanged = { stageMsg ->
                     val isPass2 = stageMsg.contains("Bước 2/2")
                     updateSlot(index) {
                         it.copy(
                             status = if (isPass2) SentenceAnalysisStatus.VERIFYING_PASS_2
-                            else SentenceAnalysisStatus.ANALYZING_PASS_1
+                            else SentenceAnalysisStatus.ANALYZING_PASS_1,
+                            stageMessage = stageMsg
                         )
                     }
                 }
@@ -447,21 +614,25 @@ class SuomiVietViewModel(
                 it.copy(
                     status = SentenceAnalysisStatus.DONE,
                     analysis = result,
-                    errorMessage = null
+                    errorMessage = null,
+                    stageMessage = ""
                 )
             }
             awardXp(15)
+            true
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Sentence $index analysis timed out", e)
             updateSlot(index) {
                 it.copy(
                     status = SentenceAnalysisStatus.ERROR,
-                    errorMessage = "Phản hồi câu ${index + 1} quá lâu. Bấm Thử lại nhé."
+                    errorMessage = "Phản hồi câu ${index + 1} quá lâu. Bấm Thử lại nhé.",
+                    stageMessage = ""
                 )
             }
+            false
         } catch (e: CancellationException) {
             updateSlot(index) {
-                if (it.analysis == null) it.copy(status = SentenceAnalysisStatus.PENDING) else it
+                if (it.analysis == null) it.copy(status = SentenceAnalysisStatus.PENDING, stageMessage = "") else it
             }
             throw e
         } catch (e: Exception) {
@@ -472,9 +643,11 @@ class SuomiVietViewModel(
                     errorMessage = FriendlyErrorMapper.toVietnameseMessage(
                         e,
                         "Không phân tích được câu ${index + 1}. Hãy bấm Thử lại."
-                    )
+                    ),
+                    stageMessage = ""
                 )
             }
+            false
         }
     }
 

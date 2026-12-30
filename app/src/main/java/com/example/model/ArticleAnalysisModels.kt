@@ -138,12 +138,39 @@ data class DeepSentenceAnalysis(
     val modelUsedLabel: String
 )
 
+enum class BatchAnalysisMode(
+    val concurrency: Int,
+    val launchStaggerMs: Long,
+    val shortLabelVi: String,
+    val descVi: String
+) {
+    SEQUENTIAL_1(
+        concurrency = 1,
+        launchStaggerMs = 250L,
+        shortLabelVi = "1 luồng · Siêu ổn định",
+        descVi = "Chạy tuần tự từng câu, tối ưu cho model free/OpenRouter tránh rớt câu"
+    ),
+    STABLE_2(
+        concurrency = 2,
+        launchStaggerMs = 400L,
+        shortLabelVi = "2 luồng · Khuyên dùng",
+        descVi = "Cân bằng tốc độ & độ ổn định, tự cứu câu lỗi cuối vòng"
+    ),
+    FAST_3(
+        concurrency = 3,
+        launchStaggerMs = 250L,
+        shortLabelVi = "3 luồng · Nhanh",
+        descVi = "Tốc độ cao (phù hợp model trả phí tốc độ lớn)"
+    )
+}
+
 data class SentenceAnalysisSlot(
     val index: Int,
     val originalSentence: String,
     val status: SentenceAnalysisStatus = SentenceAnalysisStatus.PENDING,
     val analysis: DeepSentenceAnalysis? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val stageMessage: String = ""
 )
 
 data class ArticleAnalysisProgress(

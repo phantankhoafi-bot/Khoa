@@ -508,4 +508,40 @@ class Phase6AndCommercialTest {
         assertEquals(null, ArticleFetcher.normalizeUrl("http://169.254.169.254/latest/meta-data/"))
         assertEquals(null, ArticleFetcher.normalizeUrl("http://192.168.1.1/"))
     }
+
+    @Test
+    fun openRouterClientStripsThinkBlocksAndRepairsTrailingCommas() {
+        val withThinkAndBraces = """
+            <think>
+            Let's analyze {Presidentti} carefully before outputting JSON...
+            </think>
+            ```json
+            {
+              "naturalTranslationVi": "Tổng thống đã đến Phần Lan.",
+              "words": [
+                {"index": 0, "wordInSentence": "Presidentti",},
+              ],
+            }
+            ```
+        """.trimIndent()
+        val extracted = OpenRouterClient.extractJsonObject(withThinkAndBraces)
+        assertTrue("Expected valid repaired JSON", extracted != null)
+        val obj = org.json.JSONObject(extracted!!)
+        assertEquals("Tổng thống đã đến Phần Lan.", obj.getString("naturalTranslationVi"))
+        assertEquals(1, obj.getJSONArray("words").length())
+
+        val truncatedResponse = """
+            {"choices":[{"finish_reason":"length","message":{"role":"assistant","content":""}}]}
+        """.trimIndent()
+        val parsedChoice = OpenRouterClient.parseChoiceResult(truncatedResponse)
+        assertEquals("", parsedChoice.content)
+        assertEquals("length", parsedChoice.finishReason)
+    }
+
+    @Test
+    fun batchAnalysisModesExposeExpectedConcurrencyLevels() {
+        assertEquals(1, com.example.model.BatchAnalysisMode.SEQUENTIAL_1.concurrency)
+        assertEquals(2, com.example.model.BatchAnalysisMode.STABLE_2.concurrency)
+        assertEquals(3, com.example.model.BatchAnalysisMode.FAST_3.concurrency)
+    }
 }

@@ -256,6 +256,7 @@ private fun AuthenticatedSuomiProShell(
     val wordsState by viewModel.wordsState.collectAsStateWithLifecycle()
 
     val selectedModel by viewModel.selectedModel.collectAsStateWithLifecycle()
+    val batchAnalysisMode by viewModel.batchAnalysisMode.collectAsStateWithLifecycle()
     val articleUrl by viewModel.articleUrl.collectAsStateWithLifecycle()
     val fetchingUrl by viewModel.fetchingUrl.collectAsStateWithLifecycle()
     val urlFetchError by viewModel.urlFetchError.collectAsStateWithLifecycle()
@@ -695,6 +696,12 @@ private fun AuthenticatedSuomiProShell(
                             totalWordsCount = savedWordsList.size,
                             sessionXp = todayUiState.progress.totalXp + sessionXp,
                             selectedModel = selectedModel,
+                            activeEngineLabel = if (openRouterConfig.shouldUseForArticleAnalysis()) {
+                                "🔑 OpenRouter · ${openRouterConfig.shortModelLabel}"
+                            } else {
+                                selectedModel.displayNameVi
+                            },
+                            batchMode = batchAnalysisMode,
                             articleUrl = articleUrl,
                             fetchingUrl = fetchingUrl,
                             urlFetchError = urlFetchError,
@@ -708,6 +715,7 @@ private fun AuthenticatedSuomiProShell(
                             onTextChange = viewModel::updateArticleText,
                             onLoadSample = viewModel::loadSampleArticle,
                             onClearInput = viewModel::clearArticleInput,
+                            onSelectBatchMode = viewModel::setBatchAnalysisMode,
                             onAnalyzeArticle = {
                                 viewModel.analyzeArticleSentenceBySentence()
                                 todayViewModel.awardXp(10)

@@ -51,12 +51,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.GrammarFormula
 import com.example.model.ArticleAnalysisProgress
 import com.example.model.BUILT_IN_SAMPLE_ARTICLES
+import com.example.model.BatchAnalysisMode
 import com.example.model.DeepWordAnalysis
 import com.example.model.GeminiModelOption
 import com.example.model.SentenceAnalysisSlot
@@ -82,6 +85,8 @@ fun ArticleAnalysisScreen(
     totalWordsCount: Int,
     sessionXp: Int,
     selectedModel: GeminiModelOption,
+    activeEngineLabel: String = selectedModel.displayNameVi,
+    batchMode: BatchAnalysisMode = BatchAnalysisMode.STABLE_2,
     articleUrl: String,
     fetchingUrl: Boolean,
     urlFetchError: String?,
@@ -95,6 +100,7 @@ fun ArticleAnalysisScreen(
     onTextChange: (String) -> Unit,
     onLoadSample: (String, String) -> Unit,
     onClearInput: () -> Unit,
+    onSelectBatchMode: (BatchAnalysisMode) -> Unit = {},
     onAnalyzeArticle: () -> Unit,
     onCancelAnalysis: () -> Unit,
     onRetrySentence: (Int) -> Unit,
@@ -106,6 +112,8 @@ fun ArticleAnalysisScreen(
     onShowMessage: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val ttsManager = remember(context) { FinnishTtsManager(context) }
     DisposableEffect(ttsManager) {
         onDispose { ttsManager.shutdown() }
@@ -253,7 +261,11 @@ fun ArticleAnalysisScreen(
                                                     .testTag("article_url_input")
                                             )
                                             Button(
-                                                onClick = onFetchUrl,
+                                                onClick = {
+                                                    focusManager.clearFocus()
+                                                    keyboardController?.hide()
+                                                    onFetchUrl()
+                                                },
                                                 enabled = !fetchingUrl && articleUrl.isNotBlank(),
                                                 shape = RoundedCornerShape(12.dp),
                                                 colors = ButtonDefaults.buttonColors(containerColor = SuomiVioletAi),
@@ -391,16 +403,17 @@ fun ArticleAnalysisScreen(
                                         .testTag("article_text_input")
                                 )
 
-                                // Active Model Row + Primary Analyze Action
+                                // Active Model Row + Batch Stability Mode + Primary Analyze Action
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "Mô hình: ${selectedModel.displayNameVi}",
+                                        text = "AI mổ xẻ: $activeEngineLabel",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = SuomiTealBright,
+                                        fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.weight(1f)
                                     )
                                     Surface(
@@ -421,8 +434,50 @@ fun ArticleAnalysisScreen(
                                     }
                                 }
 
+                                // Batch Speed / Stability Selector (1-stream sequential vs 2-stream paced vs 3-stream fast)
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "Tốc độ chạy (câu rớt sẽ tự cứu 1 luồng cuối vòng):",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        BatchAnalysisMode.entries.forEach { modeOption ->
+                                            val isSelected = modeOption == batchMode
+                                            Surface(
+                                                onClick = { onSelectBatchMode(modeOption) },
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = if (isSelected) SuomiCyanPrimary.copy(alpha = 0.22f) else SuomiSurfaceElevated,
+                                                border = BorderStroke(
+                                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                                    color = if (isSelected) SuomiCyanPrimary else SuomiBorder
+                                                ),
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("batch_mode_${modeOption.name.lowercase()}")
+                                            ) {
+                                                Text(
+                                                    text = modeOption.shortLabelVi,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (isSelected) SuomiCyanPrimary else Color.White,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
                                 Button(
-                                    onClick = onAnalyzeArticle,
+                                    onClick = {
+                                        focusManager.clearFocus()
+                                        keyboardController?.hide()
+                                        showPastePanel = false
+                                        onAnalyzeArticle()
+                                    },
                                     enabled = !progress.isRunning && articleText.isNotBlank(),
                                     shape = RoundedCornerShape(14.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = SuomiCyanPrimary),
@@ -452,7 +507,7 @@ fun ArticleAnalysisScreen(
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = "⚡ Chạy đồng loạt · Dịch & Mổ xẻ (Mục 2 & 4)",
+                                            text = "⚡ Dịch & Mổ xẻ (${batchMode.concurrency} luồng + Tự cứu lỗi)",
                                             style = MaterialTheme.typography.titleSmall,
                                             color = MaterialTheme.colorScheme.onPrimary,
                                             fontWeight = FontWeight.Bold
@@ -503,7 +558,7 @@ fun ArticleAnalysisScreen(
                                 ) {
                                     Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Thử lại đồng loạt $failedCount câu lỗi")
+                                    Text("Thử lại tuần tự $failedCount câu lỗi")
                                 }
                             }
                         }
