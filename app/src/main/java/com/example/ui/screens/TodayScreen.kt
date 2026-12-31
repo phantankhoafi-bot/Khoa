@@ -72,6 +72,7 @@ import com.example.model.TodayPlanAction
 import com.example.model.TodayPlanItem
 import com.example.model.TodaySubTab
 import com.example.model.WeaknessItem
+import com.example.ui.components.GrammarFormulaDetailSections
 import com.example.ui.components.NordicHeroBanner
 import com.example.ui.theme.SuomiAmber
 import com.example.ui.theme.SuomiCyanPrimary
@@ -908,37 +909,16 @@ private fun GrammarFormulaCard(
                 ) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-                    // Memory Tip
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = "Mẹo ghi nhớ",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = SuomiTeal
-                            )
-                            Text(
-                                text = formula.memoryTipVi,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-
-                    // Common Mistake
-                    if (formula.commonMistakeVi.isNotBlank()) {
+                    if (formula.detail != null) {
+                        GrammarFormulaDetailSections(
+                            detail = formula.detail,
+                            onSpeakFinnish = onSpeakFinnish
+                        )
+                    } else {
+                        // Memory Tip
                         Surface(
                             shape = RoundedCornerShape(12.dp),
-                            color = AccentRose.copy(alpha = 0.08f),
-                            border = BorderStroke(1.dp, AccentRose.copy(alpha = 0.25f))
+                            color = MaterialTheme.colorScheme.surfaceContainerLow
                         ) {
                             Column(
                                 modifier = Modifier
@@ -947,62 +927,90 @@ private fun GrammarFormulaCard(
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    text = "Lỗi người Việt hay gặp",
+                                    text = "Mẹo ghi nhớ",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.Bold,
-                                    color = AccentRose
+                                    color = SuomiTeal
                                 )
                                 Text(
-                                    text = formula.commonMistakeVi,
+                                    text = formula.memoryTipVi,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
-                    }
 
-                    // Examples with TTS
-                    Text(
-                        text = "Ví dụ thực tế",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    formula.examples.forEach { (fi, vi) ->
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                        // Common Mistake
+                        if (formula.commonMistakeVi.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = AccentRose.copy(alpha = 0.08f),
+                                border = BorderStroke(1.dp, AccentRose.copy(alpha = 0.25f))
                             ) {
                                 Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Text(
-                                        text = fi,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
+                                        text = "Lỗi người Việt hay gặp",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AccentRose
+                                    )
+                                    Text(
+                                        text = formula.commonMistakeVi,
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
-                                    Text(
-                                        text = vi,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
                                 }
-                                IconButton(
-                                    onClick = { onSpeakFinnish(fi) }
+                            }
+                        }
+
+                        // Examples with TTS
+                        Text(
+                            text = "Ví dụ thực tế",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        formula.examples.forEach { (fi, vi) ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.VolumeUp,
-                                        contentDescription = "Nghe phát âm ví dụ",
-                                        tint = FinlandBlue
-                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = fi,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = vi,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onSpeakFinnish(fi) }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.VolumeUp,
+                                            contentDescription = "Nghe phát âm ví dụ",
+                                            tint = FinlandBlue
+                                        )
+                                    }
                                 }
                             }
                         }

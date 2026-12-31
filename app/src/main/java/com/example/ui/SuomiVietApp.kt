@@ -125,6 +125,7 @@ import com.example.model.GeminiModelOption
 import com.example.model.TodayPlanAction
 import com.example.model.TodaySubTab
 import com.example.ui.components.DeleteAllDataConfirmDialog
+import com.example.ui.components.GrammarFormulaDetailSections
 import com.example.ui.components.PrivacyPolicyModalSheet
 import com.example.ui.screens.ArticleAnalysisScreen
 import com.example.ui.screens.AuthScreen
@@ -1320,44 +1321,57 @@ private fun AuthenticatedSuomiProShell(
                         modifier = Modifier.padding(12.dp)
                     )
                 }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = SuomiAmberContainer,
-                    border = BorderStroke(1.dp, SuomiAmber.copy(alpha = 0.6f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "💡 Mẹo nhớ: ${formula.memoryTipVi}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFFDE68A),
-                        modifier = Modifier.padding(12.dp)
+                if (formula.detail != null) {
+                    GrammarFormulaDetailSections(
+                        detail = formula.detail,
+                        onSpeakFinnish = { text ->
+                            if (!ttsManager.speak(text, slow = false)) {
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Thiết bị chưa tải gói giọng đọc tiếng Phần Lan (fi-FI).")
+                                }
+                            }
+                        }
                     )
-                }
-                if (formula.commonMistakeVi.isNotBlank()) {
+                } else {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = SuomiRose.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, SuomiRose.copy(alpha = 0.45f)),
+                        color = SuomiAmberContainer,
+                        border = BorderStroke(1.dp, SuomiAmber.copy(alpha = 0.6f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Lỗi hay gặp: ${formula.commonMistakeVi}",
+                            text = "💡 Mẹo nhớ: ${formula.memoryTipVi}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFFFE4E6),
+                            color = Color(0xFFFDE68A),
                             modifier = Modifier.padding(12.dp)
                         )
                     }
-                }
-                formula.examples.forEach { (fi, vi) ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = SuomiSurfaceElevated,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text(text = fi, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = Color.White)
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(text = vi, style = MaterialTheme.typography.bodySmall, color = SuomiTealBright)
+                    if (formula.commonMistakeVi.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = SuomiRose.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, SuomiRose.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Lỗi hay gặp: ${formula.commonMistakeVi}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFFFE4E6),
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    }
+                    formula.examples.forEach { (fi, vi) ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = SuomiSurfaceElevated,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(text = fi, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = Color.White)
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(text = vi, style = MaterialTheme.typography.bodySmall, color = SuomiTealBright)
+                            }
                         }
                     }
                 }

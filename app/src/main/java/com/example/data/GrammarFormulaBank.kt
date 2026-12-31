@@ -8,12 +8,31 @@ data class GrammarFormula(
     val rulePattern: String,
     val memoryTipVi: String,
     val examples: List<Pair<String, String>>,
-    val commonMistakeVi: String = ""
+    val commonMistakeVi: String = "",
+    val detail: GrammarFormulaDetail? = null
 )
 
 object GrammarFormulaBank {
-    val formulas: List<GrammarFormula> =
-        grammarBatch1 + grammarBatch2 + grammarBatch3 + grammarBatch4
+    val formulas: List<GrammarFormula> by lazy {
+        (grammarBatch1 + grammarBatch2 + grammarBatch3 + grammarBatch4).map { base ->
+            val rich = GrammarFormulaDetailRegistry.get(base.id)
+            if (rich == null) {
+                base
+            } else {
+                base.copy(
+                    rulePattern = rich.correctedRulePattern ?: base.rulePattern,
+                    memoryTipVi = rich.correctedMemoryTipVi ?: base.memoryTipVi,
+                    commonMistakeVi = rich.correctedCommonMistakeVi ?: base.commonMistakeVi,
+                    examples = if (rich.richExamples.isNotEmpty()) {
+                        rich.richExamples.map { it.plainFinnish to it.vietnamese }
+                    } else {
+                        base.examples
+                    },
+                    detail = rich
+                )
+            }
+        }
+    }
 
     val allLevels: List<String> = listOf("Tất cả", "A1", "A2", "B1", "B2")
 
@@ -51,7 +70,8 @@ object GrammarFormulaBank {
                 f.id.lowercase().contains(q) ||
                 f.examples.any { (fi, vi) ->
                     fi.lowercase().contains(q) || vi.lowercase().contains(q)
-                }
+                } ||
+                (f.detail?.searchableText()?.contains(q) == true)
             levelOk && categoryOk && queryOk
         }
     }
