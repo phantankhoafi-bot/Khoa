@@ -39,6 +39,7 @@ data class DailyProgressState(
 }
 
 enum class TodayPlanAction {
+    OPEN_DAILY_GRAMMAR,
     OPEN_SRS_FLASHCARDS,
     OPEN_WEAKNESS_PRACTICE,
     OPEN_LISTEN_SPEAK,
@@ -174,9 +175,49 @@ object DailyProgressCalculator {
         studiedFormulaCount: Int,
         totalFormulaCount: Int,
         todayXp: Int,
-        dailyGoalXp: Int
+        dailyGoalXp: Int,
+        dailyGrammarSummary: AdaptiveDailyGrammarSummary? = null
     ): List<TodayPlanItem> {
         val items = mutableListOf<TodayPlanItem>()
+
+        // 0. Adaptive AI Daily Grammar ("Bài ngữ pháp hôm nay")
+        val grammar = dailyGrammarSummary ?: AdaptiveDailyGrammarSummary()
+        items += if (!grammar.placementCompleted) {
+            TodayPlanItem(
+                id = "plan_daily_grammar",
+                titleVi = "Bài ngữ pháp hôm nay",
+                subtitleVi = "Làm test xếp trình độ 12 câu (A1→B2) để mở bộ 10 câu mỗi ngày",
+                badgeText = "Ngữ pháp AI",
+                xpReward = 30,
+                action = TodayPlanAction.OPEN_DAILY_GRAMMAR,
+                isCompleted = false
+            )
+        } else if (grammar.isCompleted) {
+            TodayPlanItem(
+                id = "plan_daily_grammar",
+                titleVi = "Bài ngữ pháp hôm nay (${grammar.answeredCount}/${grammar.totalCount})",
+                subtitleVi = "Đã hoàn thành bộ hôm nay · Trình độ ${grammar.currentLevelCode} · Bấm để làm thêm",
+                badgeText = "Xong",
+                xpReward = 25,
+                action = TodayPlanAction.OPEN_DAILY_GRAMMAR,
+                isCompleted = true
+            )
+        } else {
+            val dueHint = if (grammar.dueReviewCount > 0) {
+                " · ${grammar.dueReviewCount} công thức đến lịch ôn"
+            } else {
+                ""
+            }
+            TodayPlanItem(
+                id = "plan_daily_grammar",
+                titleVi = "Bài ngữ pháp hôm nay (${grammar.answeredCount}/${grammar.totalCount})",
+                subtitleVi = "5 điền từ + 5 chọn đáp án chuẩn kirjakieli · Trình độ ${grammar.currentLevelCode}$dueHint",
+                badgeText = "Hôm nay",
+                xpReward = 25,
+                action = TodayPlanAction.OPEN_DAILY_GRAMMAR,
+                isCompleted = false
+            )
+        }
 
         // 1. SRS Flashcard review (highest priority when due > 0)
         val totalDue = srsSummary.queue.size

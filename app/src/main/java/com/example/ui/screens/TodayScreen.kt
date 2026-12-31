@@ -62,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.GrammarFormula
 import com.example.data.GrammarFormulaBank
+import com.example.model.AdaptiveDailyGrammarSummary
 import com.example.model.CefrLevel
 import com.example.model.CefrLevelProgress
 import com.example.model.DEFAULT_DAILY_GOAL_OPTIONS
@@ -95,6 +96,7 @@ fun TodayScreen(
     srsSummary: DailySrsSummary,
     weaknesses: List<WeaknessItem>,
     savedWordCount: Int,
+    dailyGrammarSummary: AdaptiveDailyGrammarSummary = AdaptiveDailyGrammarSummary(),
     onSelectSubTab: (TodaySubTab) -> Unit,
     onSelectDailyGoal: (Int) -> Unit,
     onPlanAction: (TodayPlanAction) -> Unit,
@@ -112,7 +114,8 @@ fun TodayScreen(
         weaknesses,
         uiState.progress.studiedFormulaIds.size,
         uiState.progress.todayXp,
-        uiState.progress.dailyGoalXp
+        uiState.progress.dailyGoalXp,
+        dailyGrammarSummary
     ) {
         DailyProgressCalculator.buildTodayPlan(
             srsSummary = srsSummary,
@@ -120,7 +123,8 @@ fun TodayScreen(
             studiedFormulaCount = uiState.progress.studiedFormulaIds.size,
             totalFormulaCount = GrammarFormulaBank.formulas.size,
             todayXp = uiState.progress.todayXp,
-            dailyGoalXp = uiState.progress.dailyGoalXp
+            dailyGoalXp = uiState.progress.dailyGoalXp,
+            dailyGrammarSummary = dailyGrammarSummary
         )
     }
 
@@ -496,6 +500,7 @@ private fun TodayPlanCard(
 ) {
     val accent = when {
         item.isCompleted -> AccentEmerald
+        item.action == TodayPlanAction.OPEN_DAILY_GRAMMAR -> AccentPurple
         item.action == TodayPlanAction.OPEN_WEAKNESS_PRACTICE -> AccentRose
         item.action == TodayPlanAction.OPEN_SRS_FLASHCARDS -> FinlandBlue
         item.action == TodayPlanAction.OPEN_GRAMMAR_BANK -> AccentPurple

@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.GrammarFormula
 import com.example.model.PracticeCategory
 import com.example.model.PracticeDrillSession
 import com.example.model.PracticeQuestion
@@ -80,11 +81,17 @@ import com.example.ui.theme.SuomiSurfaceInput
 import com.example.ui.theme.SuomiTealBright
 import com.example.ui.theme.SuomiVioletAi
 import com.example.util.FinnishTtsManager
+import com.example.viewmodel.AdaptiveGrammarUiState
 
 private enum class PracticeSubTab(val tag: String) {
     TIMED_DRILL("pr_subtab_drill"),
     READING("pr_subtab_reading"),
     WEAKNESSES("pr_subtab_weakness")
+}
+
+private enum class GrammarSubMode {
+    ADAPTIVE_AI,
+    TIMED_TOPIC
 }
 
 private fun formatCountdown(seconds: Int): String {
@@ -138,11 +145,27 @@ fun PracticeScreen(
     onResetReadingAnswers: () -> Unit,
     onSaveVocabToAnki: (ReadingVocabItem) -> Unit,
     onMarkWeaknessMastered: (String) -> Unit,
-    onShowMessage: (String) -> Unit
+    onShowMessage: (String) -> Unit,
+    adaptiveUiState: AdaptiveGrammarUiState = AdaptiveGrammarUiState(),
+    activeAiLabel: String = "Gemini AI",
+    onOpenModelPicker: () -> Unit = {},
+    onOpenFormula: (GrammarFormula) -> Unit = {},
+    onStartPlacementTest: () -> Unit = {},
+    onSkipPlacementWithLevel: (String) -> Unit = {},
+    onOpenOrGenerateDailySet: () -> Unit = {},
+    onGenerateExtraSet: () -> Unit = {},
+    onCancelAdaptiveGen: () -> Unit = {},
+    onRetryAdaptiveGen: () -> Unit = {},
+    onSelectAdaptiveQuestionIndex: (Int) -> Unit = {},
+    onUpdateAdaptiveFillDraft: (String, String) -> Unit = { _, _ -> },
+    onAppendAdaptiveChar: (String, String) -> Unit = { _, _ -> },
+    onSubmitAdaptiveAnswer: (String, String) -> Unit = { _, _ -> },
+    onReportFaultyAdaptiveQuestion: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val tts = remember(context) { FinnishTtsManager(context) }
     var activeSubTab by rememberSaveable { mutableStateOf(PracticeSubTab.TIMED_DRILL) }
+    var grammarSubMode by rememberSaveable { mutableStateOf(GrammarSubMode.ADAPTIVE_AI) }
 
     DisposableEffect(Unit) {
         onDispose { tts.shutdown() }
@@ -171,7 +194,7 @@ fun PracticeScreen(
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 val labels = listOf(
-                    PracticeSubTab.TIMED_DRILL to "⚡ Bài tập",
+                    PracticeSubTab.TIMED_DRILL to "✨ Ngữ pháp AI",
                     PracticeSubTab.READING to "📖 Đọc hiểu",
                     PracticeSubTab.WEAKNESSES to "🎯 Điểm yếu (${weaknesses.size})"
                 )
@@ -213,42 +236,177 @@ fun PracticeScreen(
         ) {
             when (activeSubTab) {
                 PracticeSubTab.TIMED_DRILL -> {
+                    // Unified mode switch inside Ngữ pháp AI (merges daily AI grammar + existing 8-question timed quiz)
                     item {
-                        TimedDrillSetupCard(
-                            selectedLevelCode = selectedLevelCode,
-                            selectedCategory = selectedCategory,
-                            selectedMode = selectedMode,
-                            selectedTimer = selectedTimer,
-                            weaknessCount = weaknesses.size,
-                            isGenerating = isGeneratingDrill,
-                            errorMessage = drillError,
-                            onSelectLevel = onSelectLevel,
-                            onSelectCategory = onSelectCategory,
-                            onSelectMode = onSelectMode,
-                            onSelectTimer = onSelectTimer,
-                            onStartDrill = { onGenerateTimedDrill(false) }
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                GrammarSubMode.ADAPTIVE_AI to "✨ Ngữ pháp AI",
+                                GrammarSubMode.TIMED_TOPIC to "⏱️ Chuyên đề (8 câu)"
+                            ).forEach { (mode, label) ->
+                                val selected = grammarSubMode == mode
+                                Surface(
+                                    onClick = { grammarSubMode = mode },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) SuomiVioletAi.copy(alpha = 0.24f) else SuomiSurfaceCard,
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) SuomiVioletAi else SuomiBorder.copy(alpha = 0.6f)
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("pr_mode_${mode.name.lowercase()}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+                                            color = if (selected) Color.White else Color(0xFF94A3B8),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
-                    if (activeDrill != null) {
+                    if (grammarSubMode == GrammarSubMode.ADAPTIVE_AI) {
                         item {
-                            TimedDrillActiveCard(
-                                session = activeDrill,
-                                currentIndex = currentQuestionIndex,
-                                answers = drillAnswers,
-                                fillDrafts = fillDrafts,
-                                remainingSeconds = remainingSeconds,
-                                isFinished = isDrillFinished,
-                                timedOut = timedOut,
-                                onSelectIndex = onSelectQuestionIndex,
-                                onUpdateFillDraft = onUpdateFillDraft,
-                                onAppendChar = onAppendCharToFillDraft,
-                                onSubmitAnswer = onSubmitDrillAnswer,
-                                onFinishEarly = onFinishDrillEarly,
-                                onStartNewDrill = { onGenerateTimedDrill(false) },
-                                onOpenWeaknesses = { activeSubTab = PracticeSubTab.WEAKNESSES },
-                                onSpeakFinnish = ::speakFi
+                            AdaptiveGrammarDashboardCard(
+                                uiState = adaptiveUiState,
+                                activeAiLabel = activeAiLabel,
+                                onOpenModelPicker = onOpenModelPicker,
+                                onOpenDailySet = onOpenOrGenerateDailySet,
+                                onGenerateExtraSet = onGenerateExtraSet,
+                                onRetakePlacement = onStartPlacementTest
                             )
+                        }
+
+                        if (adaptiveUiState.isGenerating) {
+                            item {
+                                AdaptiveGeneratingCard(
+                                    stageMessage = adaptiveUiState.loadingStageVi,
+                                    activeAiLabel = activeAiLabel,
+                                    onCancel = onCancelAdaptiveGen
+                                )
+                            }
+                        } else if (!adaptiveUiState.errorVi.isNullOrBlank()) {
+                            item {
+                                AdaptiveErrorCard(
+                                    errorMessage = adaptiveUiState.errorVi,
+                                    onRetry = onRetryAdaptiveGen,
+                                    onOpenModelPicker = onOpenModelPicker
+                                )
+                            }
+                        }
+
+                        val activeAdaptiveSession = adaptiveUiState.activeSession
+                        if (!adaptiveUiState.isGenerating) {
+                            if (!adaptiveUiState.profile.placementCompleted && activeAdaptiveSession == null) {
+                                item {
+                                    AdaptivePlacementIntroCard(
+                                        currentLevelCode = adaptiveUiState.profile.currentLevelCode,
+                                        isGenerating = adaptiveUiState.isGenerating,
+                                        onStartPlacement = onStartPlacementTest,
+                                        onSkipWithCurrentLevel = {
+                                            onSkipPlacementWithLevel(selectedLevelCode)
+                                        }
+                                    )
+                                }
+                            } else if (activeAdaptiveSession != null) {
+                                item {
+                                    AdaptiveSessionActiveCard(
+                                        session = activeAdaptiveSession,
+                                        currentIndex = adaptiveUiState.currentQuestionIndex,
+                                        fillDrafts = adaptiveUiState.fillDrafts,
+                                        isGenerating = adaptiveUiState.isGenerating,
+                                        onSelectIndex = onSelectAdaptiveQuestionIndex,
+                                        onUpdateFillDraft = onUpdateAdaptiveFillDraft,
+                                        onAppendChar = onAppendAdaptiveChar,
+                                        onSubmitAnswer = onSubmitAdaptiveAnswer,
+                                        onReportFaultyQuestion = onReportFaultyAdaptiveQuestion,
+                                        onOpenFormula = onOpenFormula,
+                                        onSpeakFi = ::speakFi,
+                                        onStartDailyAfterPlacement = onOpenOrGenerateDailySet,
+                                        onGenerateExtraSet = onGenerateExtraSet
+                                    )
+                                }
+                            } else if (adaptiveUiState.profile.placementCompleted && adaptiveUiState.errorVi.isNullOrBlank()) {
+                                item {
+                                    VoxelBlockCard(accentColor = SuomiCyanPrimary) {
+                                        Text(
+                                            text = "📅 Bài ngữ pháp hôm nay đã sẵn sàng",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White
+                                        )
+                                        Text(
+                                            text = "10 câu chuẩn kirjakieli (5 điền từ + 5 chọn đáp án), tự động lưu trong ngày.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color(0xFFCBD5E1)
+                                        )
+                                        Button(
+                                            onClick = onOpenOrGenerateDailySet,
+                                            shape = RoundedCornerShape(12.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = SuomiCyanPrimary),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .minimumInteractiveComponentSize()
+                                                .testTag("ag_generate_daily_button")
+                                        ) {
+                                            Text("Tạo bài hôm nay (10 câu)", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        item {
+                            TimedDrillSetupCard(
+                                selectedLevelCode = selectedLevelCode,
+                                selectedCategory = selectedCategory,
+                                selectedMode = selectedMode,
+                                selectedTimer = selectedTimer,
+                                weaknessCount = weaknesses.size,
+                                isGenerating = isGeneratingDrill,
+                                errorMessage = drillError,
+                                onSelectLevel = onSelectLevel,
+                                onSelectCategory = onSelectCategory,
+                                onSelectMode = onSelectMode,
+                                onSelectTimer = onSelectTimer,
+                                onStartDrill = { onGenerateTimedDrill(false) }
+                            )
+                        }
+
+                        if (activeDrill != null) {
+                            item {
+                                TimedDrillActiveCard(
+                                    session = activeDrill,
+                                    currentIndex = currentQuestionIndex,
+                                    answers = drillAnswers,
+                                    fillDrafts = fillDrafts,
+                                    remainingSeconds = remainingSeconds,
+                                    isFinished = isDrillFinished,
+                                    timedOut = timedOut,
+                                    onSelectIndex = onSelectQuestionIndex,
+                                    onUpdateFillDraft = onUpdateFillDraft,
+                                    onAppendChar = onAppendCharToFillDraft,
+                                    onSubmitAnswer = onSubmitDrillAnswer,
+                                    onFinishEarly = onFinishDrillEarly,
+                                    onStartNewDrill = { onGenerateTimedDrill(false) },
+                                    onOpenWeaknesses = { activeSubTab = PracticeSubTab.WEAKNESSES },
+                                    onSpeakFinnish = ::speakFi
+                                )
+                            }
                         }
                     }
                 }

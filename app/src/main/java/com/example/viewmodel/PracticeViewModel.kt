@@ -255,6 +255,35 @@ class PracticeViewModel(
         }
     }
 
+    fun recordExternalWeakness(
+        formulaId: String,
+        promptFi: String,
+        userWrongAnswer: String,
+        correctAnswer: String,
+        explanationVi: String
+    ) {
+        val lower = "${formulaId.lowercase()} ${explanationVi.lowercase()}"
+        val category = when {
+            "kpt" in lower || "k-p-t" in lower || "astevaihtelu" in lower -> PracticeCategory.KPT
+            "rektio" in lower -> PracticeCategory.REKTIO
+            "partisiip" in lower || "phân từ" in lower -> PracticeCategory.PARTICIPLES
+            "passiiv" in lower || "bị động" in lower -> PracticeCategory.PASSIVE
+            else -> PracticeCategory.MIXED
+        }
+        viewModelScope.launch {
+            val snap = withContext(Dispatchers.IO) {
+                localStore.recordWeakness(
+                    category = category,
+                    promptFi = promptFi,
+                    userWrongAnswer = userWrongAnswer,
+                    correctAnswer = correctAnswer,
+                    explanationVi = explanationVi
+                )
+            }
+            _weaknesses.value = snap.weaknesses
+        }
+    }
+
     fun finishDrill(wasTimeout: Boolean = false) {
         val drill = _activeDrill.value ?: return
         if (_isDrillFinished.value) return

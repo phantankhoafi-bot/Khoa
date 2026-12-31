@@ -96,12 +96,14 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.BuildConfig
 import com.example.R
+import com.example.data.AdaptiveGrammarService
 import com.example.data.ComicStoryService
 import com.example.data.DeepArticleAnalyzerService
 import com.example.data.FirestoreRepository
 import com.example.data.GeminiTutorService
 import com.example.data.GrammarFormula
 import com.example.data.ListenSpeakService
+import com.example.data.LocalAdaptiveGrammarStore
 import com.example.data.LocalComicStore
 import com.example.data.LocalListenSpeakStore
 import com.example.data.LocalPracticeStore
@@ -149,6 +151,7 @@ import com.example.ui.theme.SuomiSurfaceElevated
 import com.example.ui.theme.SuomiTealBright
 import com.example.ui.theme.SuomiVioletAi
 import com.example.util.FinnishTtsManager
+import com.example.viewmodel.AdaptiveGrammarViewModel
 import com.example.viewmodel.ListenSpeakViewModel
 import com.example.viewmodel.PracticeViewModel
 import com.example.viewmodel.SuomiVietViewModel
@@ -410,6 +413,41 @@ private fun AuthenticatedSuomiProShell(
     val prGeneratingReading by practiceViewModel.isGeneratingReading.collectAsStateWithLifecycle()
     val prReadingError by practiceViewModel.readingError.collectAsStateWithLifecycle()
     val prWeaknesses by practiceViewModel.weaknesses.collectAsStateWithLifecycle()
+
+    val adaptiveGrammarViewModel: AdaptiveGrammarViewModel = viewModel(
+        key = "ag_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                AdaptiveGrammarViewModel(
+                    service = AdaptiveGrammarService(openRouterClient),
+                    localStore = LocalAdaptiveGrammarStore(app.applicationContext, currentUserId),
+                    initialLevelCode = activeLevel.code
+                )
+            }
+        }
+    )
+    val adaptiveUiState by adaptiveGrammarViewModel.uiState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(
+        todayUiState.progress.studiedFormulaIds,
+        prWeaknesses,
+        wtMistakeCounts
+    ) {
+        adaptiveGrammarViewModel.syncExternalSignals(
+            studiedFormulaIds = todayUiState.progress.studiedFormulaIds,
+            weaknesses = prWeaknesses,
+            writingMistakeCounts = wtMistakeCounts
+        )
+    }
+
+    LaunchedEffect(currentUserId, adaptiveUiState.profile.placementCompleted) {
+        if (adaptiveUiState.profile.placementCompleted) {
+            adaptiveGrammarViewModel.ensureDailySetIfReady()
+        }
+    }
 
     val chatMessages by viewModel.chatMessages.collectAsStateWithLifecycle()
     val chatSending by viewModel.chatSending.collectAsStateWithLifecycle()
@@ -791,10 +829,15 @@ private fun AuthenticatedSuomiProShell(
                             srsSummary = dailySrsSummary,
                             weaknesses = prWeaknesses,
                             savedWordCount = savedWordsList.size,
+                            dailyGrammarSummary = adaptiveUiState.dailySummary,
                             onSelectSubTab = todayViewModel::selectSubTab,
                             onSelectDailyGoal = todayViewModel::setDailyGoalXp,
                             onPlanAction = { action ->
                                 when (action) {
+                                    TodayPlanAction.OPEN_DAILY_GRAMMAR -> {
+                                        currentTab = SuomiProTab.PRACTICE
+                                        adaptiveGrammarViewModel.ensureDailySetIfReady()
+                                    }
                                     TodayPlanAction.OPEN_SRS_FLASHCARDS -> currentTab = SuomiProTab.REVIEW_ANKI
                                     TodayPlanAction.OPEN_WEAKNESS_PRACTICE -> currentTab = SuomiProTab.PRACTICE
                                     TodayPlanAction.OPEN_LISTEN_SPEAK -> currentTab = SuomiProTab.LISTEN_SPEAK
@@ -1001,6 +1044,48 @@ private fun AuthenticatedSuomiProShell(
                             onMarkWeaknessMastered = practiceViewModel::markWeaknessMastered,
                             onShowMessage = { msg ->
                                 scope.launch { snackbarHostState.showSnackbar(msg) }
+                            },
+                            adaptiveUiState = adaptiveUiState,
+                            activeAiLabel = if (openRouterConfig.shouldUseForOtherFeatures()) {
+                                "🔑 OpenRouter · ${openRouterConfig.shortModelLabel}"
+                            } else {
+                                selectedModel.displayNameVi
+                            },
+                            onOpenModelPicker = { showModelSheet = true },
+                            onOpenFormula = { activeFormulaSheet = it },
+                            onStartPlacementTest = adaptiveGrammarViewModel::startPlacementTest,
+                            onSkipPlacementWithLevel = adaptiveGrammarViewModel::skipPlacementAndUseLevel,
+                            onOpenOrGenerateDailySet = adaptiveGrammarViewModel::openOrGenerateDailySet,
+                            onGenerateExtraSet = adaptiveGrammarViewModel::generateExtraSet,
+                            onCancelAdaptiveGen = adaptiveGrammarViewModel::cancelGeneration,
+                            onRetryAdaptiveGen = adaptiveGrammarViewModel::retryLastGeneration,
+                            onSelectAdaptiveQuestionIndex = adaptiveGrammarViewModel::selectQuestionIndex,
+                            onUpdateAdaptiveFillDraft = adaptiveGrammarViewModel::updateFillDraft,
+                            onAppendAdaptiveChar = adaptiveGrammarViewModel::appendCharToFillDraft,
+                            onSubmitAdaptiveAnswer = { qId, ans ->
+                                adaptiveGrammarViewModel.submitAnswer(
+                                    questionId = qId,
+                                    rawAnswer = ans,
+                                    onAwardXp = { xp -> todayViewModel.awardXp(xp) },
+                                    onRecordWrongToWeakness = { q, wrongAns ->
+                                        practiceViewModel.recordExternalWeakness(
+                                            formulaId = q.formulaId,
+                                            promptFi = q.promptFi,
+                                            userWrongAnswer = wrongAns,
+                                            correctAnswer = q.correctAnswer,
+                                            explanationVi = q.explanationVi
+                                        )
+                                    }
+                                )
+                            },
+                            onReportFaultyAdaptiveQuestion = { qId ->
+                                adaptiveGrammarViewModel.reportFaultyQuestion(
+                                    questionId = qId,
+                                    onAwardXp = { xp -> todayViewModel.awardXp(xp) }
+                                )
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("🚩 Đã loại câu AI bị lỗi và không trừ điểm của bạn.")
+                                }
                             }
                         )
                     }
